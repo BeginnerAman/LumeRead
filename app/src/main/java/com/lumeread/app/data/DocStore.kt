@@ -24,6 +24,10 @@ class DocStore(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    // In-memory caches avoid re-parsing JSON on every scroll/filter/render cycle
+    private var assignmentsCache: MutableMap<String, String>? = null
+    private var progressCache: MutableMap<String, DocProgress>? = null
+
     // --- Categories ---
 
     fun getCategories(): List<String> {
@@ -103,17 +107,26 @@ class DocStore(context: Context) {
 
     // --- Category Assignments ---
 
-    fun getAssignments(): Map<String, String> = readStringMap(KEY_ASSIGNMENTS)
+    fun getAssignments(): Map<String, String> {
+        val cached = assignmentsCache ?: readStringMap(KEY_ASSIGNMENTS).toMutableMap().also {
+            assignmentsCache = it
+        }
+        return cached.toMap()
+    }
 
     fun setCategory(docKey: String, category: String?) {
-        val map = getAssignments().toMutableMap()
+        val map = assignmentsCache ?: readStringMap(KEY_ASSIGNMENTS).toMutableMap().also {
+            assignmentsCache = it
+        }
         if (category.isNullOrBlank()) map.remove(docKey) else map[docKey] = category.trim()
         saveAssignments(map)
     }
 
     fun setCategoryBatch(docKeys: Collection<String>, category: String?) {
         if (docKeys.isEmpty()) return
-        val map = getAssignments().toMutableMap()
+        val map = assignmentsCache ?: readStringMap(KEY_ASSIGNMENTS).toMutableMap().also {
+            assignmentsCache = it
+        }
         val clean = category?.trim()
         for (key in docKeys) {
             if (clean.isNullOrBlank()) map.remove(key) else map[key] = clean
@@ -121,7 +134,10 @@ class DocStore(context: Context) {
         saveAssignments(map)
     }
 
-    private fun saveAssignments(map: Map<String, String>) = writeStringMap(KEY_ASSIGNMENTS, map)
+    private fun saveAssignments(map: Map<String, String>) {
+        assignmentsCache = map.toMutableMap()
+        writeStringMap(KEY_ASSIGNMENTS, map)
+    }
 
     // --- Pin & Rename ---
 
@@ -165,30 +181,37 @@ class DocStore(context: Context) {
     // --- Reading Progress ---
 
     fun getAllProgress(): Map<String, DocProgress> {
-        val raw = prefs.getString(KEY_PROGRESS, null) ?: return emptyMap()
-        return runCatching {
-            val obj = JSONObject(raw)
-            buildMap {
+        progressCache?.let { return it.toMap() }
+        val raw = prefs.getString(KEY_PROGRESS, null)
+        val parsed = if (raw.isNullOrBlank()) {
+            mutableMapOf()
+        } else {
+            runCatching {
+                val obj = JSONObject(raw)
+                val map = mutableMapOf<String, DocProgress>()
                 val keys = obj.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val entry = obj.optJSONObject(k) ?: continue
-                    put(
-                        k,
-                        DocProgress(
-                            currentPage = entry.optInt("cp", 0).coerceAtLeast(0),
-                            totalPages = entry.optInt("tp", 0).coerceAtLeast(0),
-                            scrollPct = entry.optInt("sp", 0).coerceIn(0, 100),
-                            scrollY = entry.optInt("sy", 0).coerceAtLeast(0),
-                            lastOpenedMillis = entry.optLong("lo", 0L)
-                        )
+                    map[k] = DocProgress(
+                        currentPage = entry.optInt("cp", 0).coerceAtLeast(0),
+                        totalPages = entry.optInt("tp", 0).coerceAtLeast(0),
+                        scrollPct = entry.optInt("sp", 0).coerceIn(0, 100),
+                        scrollY = entry.optInt("sy", 0).coerceAtLeast(0),
+                        lastOpenedMillis = entry.optLong("lo", 0L)
                     )
                 }
-            }
-        }.getOrDefault(emptyMap())
+                map
+            }.getOrDefault(mutableMapOf())
+        }
+        progressCache = parsed
+        return parsed.toMap()
     }
 
-    fun getProgress(docKey: String): DocProgress = getAllProgress()[docKey] ?: DocProgress()
+    fun getProgress(docKey: String): DocProgress {
+        if (progressCache == null) getAllProgress()
+        return progressCache?.get(docKey) ?: DocProgress()
+    }
 
     fun savePdfProgress(docKey: String, currentPage: Int, totalPages: Int) {
         val existing = getProgress(docKey)
@@ -215,8 +238,13 @@ class DocStore(context: Context) {
     }
 
     private fun saveProgress(docKey: String, progress: DocProgress) {
-        val map = getAllProgress().toMutableMap()
+        if (progressCache == null) getAllProgress()
+        val map = progressCache ?: mutableMapOf<String, DocProgress>().also { progressCache = it }
         map[docKey] = progress
+        flushProgress(map)
+    }
+
+    private fun flushProgress(map: Map<String, DocProgress>) {
         val obj = JSONObject()
         for ((k, p) in map) {
             obj.put(
@@ -248,19 +276,8 @@ class DocStore(context: Context) {
 
         val progress = getAllProgress().toMutableMap()
         if (progress.remove(docKey) != null) {
-            val obj = JSONObject()
-            for ((k, p) in progress) {
-                obj.put(
-                    k,
-                    JSONObject()
-                        .put("cp", p.currentPage)
-                        .put("tp", p.totalPages)
-                        .put("sp", p.scrollPct)
-                        .put("sy", p.scrollY)
-                        .put("lo", p.lastOpenedMillis)
-                )
-            }
-            prefs.edit().putString(KEY_PROGRESS, obj.toString()).apply()
+            progressCache = progress
+            flushProgress(progress)
         }
 
         removeImported(docKey)
@@ -321,6 +338,9 @@ class DocStore(context: Context) {
 
     fun isPdfCropEnabled(): Boolean = prefs.getBoolean(KEY_PDF_CROP, false)
     fun setPdfCropEnabled(enabled: Boolean) = prefs.edit().putBoolean(KEY_PDF_CROP, enabled).apply()
+
+    fun isPdfHighlightLinks(): Boolean = prefs.getBoolean(KEY_PDF_HIGHLIGHT_LINKS, false)
+    fun setPdfHighlightLinks(enabled: Boolean) = prefs.edit().putBoolean(KEY_PDF_HIGHLIGHT_LINKS, enabled).apply()
 
     fun isKeepScreenOn(): Boolean = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false)
     fun setKeepScreenOn(enabled: Boolean) = prefs.edit().putBoolean(KEY_KEEP_SCREEN_ON, enabled).apply()
@@ -420,6 +440,7 @@ class DocStore(context: Context) {
         private const val KEY_TXT_MONO = "txt_mono"
         private const val KEY_PDF_NIGHT = "pdf_night"
         private const val KEY_PDF_CROP = "pdf_crop"
+        private const val KEY_PDF_HIGHLIGHT_LINKS = "pdf_highlight_links"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
 
         private val DEFAULT_CATEGORIES = listOf("Study", "Work", "Notes", "Books")

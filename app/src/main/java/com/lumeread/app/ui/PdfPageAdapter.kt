@@ -35,6 +35,14 @@ class PdfPageAdapter(
             }
         }
 
+    var highlightLinks: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyDataSetChanged()
+            }
+        }
+
     fun updatePageWidth(newWidthPx: Int) {
         if (newWidthPx > 0 && newWidthPx != pageWidthPx) {
             pageWidthPx = newWidthPx
@@ -72,15 +80,34 @@ class PdfPageAdapter(
         RecyclerView.ViewHolder(binding.root) {
 
         private var job: Job? = null
+        private var linkJob: Job? = null
 
         fun cancel() {
             job?.cancel()
             job = null
+            linkJob?.cancel()
+            linkJob = null
             binding.ivPage.setImageDrawable(null)
+            binding.linkOverlay.setData(emptyList(), com.lumeread.app.pdf.PageCropMeta.FULL, false)
+        }
+
+        private fun bindLinkOverlay(position: Int) {
+            linkJob?.cancel()
+            if (!highlightLinks) {
+                binding.linkOverlay.setData(emptyList(), com.lumeread.app.pdf.PageCropMeta.FULL, false)
+                return
+            }
+            linkJob = scope.launch {
+                val links = renderer.getLinks(position)
+                if (bindingAdapterPosition == position) {
+                    binding.linkOverlay.setData(links, renderer.getCropMeta(position), true)
+                }
+            }
         }
 
         fun bind(position: Int) {
             job?.cancel()
+            linkJob?.cancel()
 
             val ratio = renderer.getAspectRatio(position) ?: 1.414f
             val targetH = (pageWidthPx * ratio).toInt().coerceAtLeast(300)
@@ -99,10 +126,12 @@ class PdfPageAdapter(
             if (cached != null && !cached.isRecycled) {
                 binding.tvPagePlaceholder.visibility = View.GONE
                 binding.ivPage.setImageBitmap(cached)
+                bindLinkOverlay(position)
                 return
             }
 
             binding.ivPage.setImageDrawable(null)
+            binding.linkOverlay.setData(emptyList(), com.lumeread.app.pdf.PageCropMeta.FULL, false)
             binding.tvPagePlaceholder.visibility = View.VISIBLE
             binding.tvPagePlaceholder.text = "Page ${position + 1}"
 
@@ -117,6 +146,7 @@ class PdfPageAdapter(
                     }
                     binding.tvPagePlaceholder.visibility = View.GONE
                     binding.ivPage.setImageBitmap(bmp)
+                    bindLinkOverlay(position)
                 }
             }
         }

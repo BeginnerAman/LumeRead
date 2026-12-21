@@ -105,6 +105,26 @@
             android:src="@drawable/ic_crop" />
 
         <ImageButton
+            android:id="@+id/btnLinksToggle"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginEnd="2dp"
+            android:background="@drawable/bg_ripple_rounded"
+            android:contentDescription="Highlight PDF links"
+            android:padding="8dp"
+            android:src="@drawable/ic_link" />
+
+        <ImageButton
+            android:id="@+id/btnSharePdf"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginEnd="2dp"
+            android:background="@drawable/bg_ripple_rounded"
+            android:contentDescription="Share PDF"
+            android:padding="8dp"
+            android:src="@drawable/ic_share" />
+
+        <ImageButton
             android:id="@+id/btnNightToggle"
             android:layout_width="36dp"
             android:layout_height="36dp"

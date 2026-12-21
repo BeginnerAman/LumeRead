@@ -23,7 +23,10 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.lumeread.app.data.DocStore
+import com.lumeread.app.data.ShareHelper
 import com.lumeread.app.databinding.ActivityPdfReaderBinding
+import com.lumeread.app.model.DocType
+import com.lumeread.app.pdf.PdfBackStack
 import com.lumeread.app.pdf.PdfLinkHitTester
 import com.lumeread.app.pdf.PdfLinkTarget
 import com.lumeread.app.ui.GlassDialogs
@@ -48,11 +51,14 @@ class PdfReaderActivity : AppCompatActivity() {
     private var barsVisible: Boolean = true
     private var nightMode: Boolean = false
     private var cropMargins: Boolean = false
+    private var highlightLinks: Boolean = false
     private var keepScreenOn: Boolean = false
     private var shouldPersistProgress: Boolean = false
     private var autoHideJob: Job? = null
-    private var backJumpHideJob: Job? = null
-    private var returnPageIndex: Int? = null
+    private val backStack = PdfBackStack(maxDepth = 5)
+    private var activeUriString: String? = null
+    private var activeFilePath: String? = null
+    private var activeTitle: String = "Document"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -63,6 +69,7 @@ class PdfReaderActivity : AppCompatActivity() {
         store = DocStore(this)
         nightMode = store.isPdfNightMode()
         cropMargins = store.isPdfCropEnabled()
+        highlightLinks = store.isPdfHighlightLinks()
         keepScreenOn = store.isKeepScreenOn()
         applyNightBackground()
         applyKeepScreenOn()
@@ -98,15 +105,30 @@ class PdfReaderActivity : AppCompatActivity() {
             title = intent.getStringExtra(EXTRA_TITLE) ?: resolveTitle(uri) ?: "Document"
         }
         binding.tvReaderTitle.text = title
+        activeUriString = uri?.toString()
+        activeFilePath = filePath
+        activeTitle = title
 
         binding.btnBack.setOnClickListener { finish() }
 
         binding.btnBackJump.setOnClickListener {
-            val target = returnPageIndex ?: return@setOnClickListener
-            returnPageIndex = null
-            backJumpHideJob?.cancel()
-            binding.btnBackJump.visibility = View.GONE
+            val target = backStack.pop() ?: return@setOnClickListener
+            updateBackJumpPill()
             jumpToPage(target, rememberReturn = false)
+        }
+
+        binding.btnLinksToggle.setOnClickListener {
+            highlightLinks = !highlightLinks
+            store.setPdfHighlightLinks(highlightLinks)
+            updateToggleStates()
+            pageAdapter?.highlightLinks = highlightLinks
+            toast(if (highlightLinks) "Link Highlights: On" else "Link Highlights: Off")
+            scheduleAutoHide()
+        }
+
+        binding.btnSharePdf.setOnClickListener {
+            ShareHelper.shareDocument(this, activeUriString, activeFilePath, activeTitle, DocType.PDF)
+            scheduleAutoHide()
         }
 
         binding.btnScreenOnToggle.setOnClickListener {
@@ -180,18 +202,23 @@ class PdfReaderActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateBackJumpPill() {
+        val prev = backStack.peek()
+        if (prev != null) {
+            val suffix = if (backStack.size > 1) " (${backStack.size})" else ""
+            binding.btnBackJump.text = "← Pg ${prev + 1}$suffix"
+            binding.btnBackJump.visibility = View.VISIBLE
+        } else {
+            binding.btnBackJump.visibility = View.GONE
+        }
+    }
+
     private fun jumpToPage(targetIndex: Int, rememberReturn: Boolean) {
         if (!::layoutManager.isInitialized || totalPages <= 0) return
         val safeTarget = targetIndex.coerceIn(0, totalPages - 1)
         if (rememberReturn && safeTarget != currentPage) {
-            returnPageIndex = currentPage
-            binding.btnBackJump.text = "← Back to Pg ${currentPage + 1}"
-            binding.btnBackJump.visibility = View.VISIBLE
-            backJumpHideJob?.cancel()
-            backJumpHideJob = lifecycleScope.launch {
-                delay(8000L)
-                binding.btnBackJump.visibility = View.GONE
-            }
+            backStack.push(currentPage)
+            updateBackJumpPill()
         }
         currentPage = safeTarget
         updatePageLabel(safeTarget)
@@ -270,6 +297,7 @@ class PdfReaderActivity : AppCompatActivity() {
         val normalColor = ContextCompat.getColor(this, R.color.text_primary)
         binding.btnScreenOnToggle.setColorFilter(if (keepScreenOn) activeColor else normalColor)
         binding.btnCropToggle.setColorFilter(if (cropMargins) activeColor else normalColor)
+        binding.btnLinksToggle.setColorFilter(if (highlightLinks) activeColor else normalColor)
         binding.btnNightToggle.setColorFilter(if (nightMode) activeColor else normalColor)
     }
 
@@ -307,6 +335,7 @@ class PdfReaderActivity : AppCompatActivity() {
                 pageAdapter = PdfPageAdapter(pdfRenderer, lifecycleScope, widthPx).apply {
                     this.nightMode = this@PdfReaderActivity.nightMode
                     this.cropMargins = this@PdfReaderActivity.cropMargins
+                    this.highlightLinks = this@PdfReaderActivity.highlightLinks
                 }
                 binding.rvPages.layoutManager = layoutManager
                 binding.rvPages.adapter = pageAdapter
@@ -459,7 +488,7 @@ class PdfReaderActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         autoHideJob?.cancel()
-        backJumpHideJob?.cancel()
+        backStack.clear()
         renderer?.close()
         renderer = null
         super.onDestroy()

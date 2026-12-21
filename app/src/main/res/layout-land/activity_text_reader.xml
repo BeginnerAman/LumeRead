@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/textReaderRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/reader_bg">
+
+    <FrameLayout
+        android:id="@+id/webViewHost"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Slim Landscape Floating Glass Top Bar -->
+    <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="match_parent"
+        android:layout_height="42dp"
+        android:layout_gravity="top"
+        android:layout_marginHorizontal="18dp"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/bg_reader_bar"
+        android:elevation="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="6dp">
+
+        <ImageButton
+            android:id="@+id/btnBack"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_ripple_rounded"
+            android:contentDescription="Back"
+            android:padding="6dp"
+            android:src="@drawable/ic_back" />
+
+        <TextView
+            android:id="@+id/tvTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="6dp"
+            android:layout_weight="1"
+            android:ellipsize="middle"
+            android:maxLines="1"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/btnToc"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_ripple_rounded"
+            android:contentDescription="Table of contents"
+            android:padding="7dp"
+            android:src="@drawable/ic_toc" />
+
+        <ImageButton
+            android:id="@+id/btnSearchToggle"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_ripple_rounded"
+            android:contentDescription="Search in document"
+            android:padding="7dp"
+            android:src="@drawable/ic_search" />
+
+        <ImageButton
+            android:id="@+id/btnTune"
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_ripple_rounded"
+            android:contentDescription="Reading settings"
+            android:padding="7dp"
+            android:src="@drawable/ic_tune" />
+    </LinearLayout>
+
+    <!-- Compact Centered Landscape Search Bar -->
+    <LinearLayout
+        android:id="@+id/searchBar"
+        android:layout_width="420dp"
+        android:layout_height="38dp"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="54dp"
+        android:background="@drawable/bg_reader_bar"
+        android:elevation="7dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="10dp"
+        android:visibility="gone">
+
+        <EditText
+            android:id="@+id/etFind"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@null"
+            android:hint="Find in document…"
+            android:imeOptions="actionSearch"
+            android:inputType="text"
+            android:singleLine="true"
+            android:textColor="@color/text_primary"
+            android:textColorHint="@color/text_tertiary"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/tvMatchCount"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="4dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="10sp" />
+
+        <ImageButton
+            android:id="@+id/btnFindPrev"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:background="@drawable/bg_ripple_rounded"
+            android:contentDescription="Previous match"
+            android:padding="4dp"
+            android:src="@drawable/ic_arrow_up" />
+
+        <ImageButton
+            android:id="@+id/btnFindNext"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:background="@drawable/bg_ripple_rounded"
+            android:contentDescription="Next match"
+            android:padding="4dp"
+            android:src="@drawable/ic_arrow_down" />
+
+        <ImageButton
+            android:id="@+id/btnFindClose"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:background="@drawable/bg_ripple_rounded"
+            android:contentDescription="Close search"
+            android:padding="5dp"
+            android:src="@drawable/ic_close" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvScrollPill"
+        android:layout_width="wrap_content"
+        android:layout_height="22dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="10dp"
+        android:background="@drawable/bg_reader_bar"
+        android:elevation="4dp"
+        android:gravity="center"
+        android:paddingHorizontal="9dp"
+        android:text="0%"
+        android:textColor="@color/text_secondary"
+        android:textSize="10sp"
+        android:textStyle="bold" />
+
+    <ProgressBar
+        android:id="@+id/progressLoading"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:layout_gravity="center" />
+
+    <LinearLayout
+        android:id="@+id/errorBox"
+        android:layout_width="420dp"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_glass_card"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="20dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvError"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+    </LinearLayout>
+</FrameLayout>

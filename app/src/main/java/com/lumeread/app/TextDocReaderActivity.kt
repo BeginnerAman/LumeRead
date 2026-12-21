@@ -15,13 +15,16 @@ import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -30,6 +33,7 @@ import androidx.core.view.updatePadding
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
 import com.lumeread.app.data.DocStore
+import com.lumeread.app.data.ShareHelper
 import com.lumeread.app.data.ZipDocResolver
 import com.lumeread.app.databinding.ActivityTextReaderBinding
 import com.lumeread.app.model.DocType
@@ -112,6 +116,7 @@ class TextDocReaderActivity : AppCompatActivity() {
         }
 
         binding.tvTitle.text = title
+        setupBackNavigation()
         setupControls()
 
         if (docUri == null) {
@@ -120,6 +125,21 @@ class TextDocReaderActivity : AppCompatActivity() {
         }
 
         loadDocument()
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    searchOpen -> toggleSearch(false)
+                    focusMode -> setFocusMode(false)
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                }
+            }
+        })
     }
 
     private fun setupControls() {
@@ -131,6 +151,15 @@ class TextDocReaderActivity : AppCompatActivity() {
         binding.btnFindClose.setOnClickListener { toggleSearch(false) }
         binding.btnFindNext.setOnClickListener { evalJs("window.LumeRead?.nextMatch();") }
         binding.btnFindPrev.setOnClickListener { evalJs("window.LumeRead?.prevMatch();") }
+
+        binding.etFind.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                evalJs("window.LumeRead?.nextMatch();")
+                true
+            } else {
+                false
+            }
+        }
 
         binding.etFind.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -147,6 +176,13 @@ class TextDocReaderActivity : AppCompatActivity() {
     }
 
     private fun loadDocument(preferredZipEntry: String? = null) {
+        if (preferredZipEntry != null) {
+            // Reset stale state immediately before loading another entry from the same ZIP
+            tocItems = emptyList()
+            lastScrollPct = 0
+            lastScrollY = 0
+            binding.tvScrollPill.text = "0%"
+        }
         binding.progressLoading.visibility = View.VISIBLE
         binding.errorBox.visibility = View.GONE
 
@@ -251,6 +287,22 @@ class TextDocReaderActivity : AppCompatActivity() {
                     val url = request.url.toString()
                     if (url.startsWith("https://appassets.androidplatform.net/")) return false
                     confirmExternalLink(url)
+                    return true
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    // Low-RAM OS killed the WebView renderer: release cleanly instead of crashing app
+                    if (view != null) {
+                        runCatching {
+                            binding.webViewHost.removeView(view)
+                            view.destroy()
+                        }
+                    }
+                    webView = null
+                    showError("Reader view was paused by Android to save memory. Reopen this file to continue.")
                     return true
                 }
             }
@@ -376,6 +428,15 @@ class TextDocReaderActivity : AppCompatActivity() {
             }
             add(GlassDialogs.Option(if (focusMode) "Exit Focus Mode" else "Enter Focus Mode") {
                 setFocusMode(!focusMode)
+            })
+            add(GlassDialogs.Option("Share File") {
+                ShareHelper.shareDocument(
+                    context = this@TextDocReaderActivity,
+                    uriString = docUri?.toString(),
+                    filePath = docFilePath,
+                    title = binding.tvTitle.text?.toString().orEmpty().ifBlank { "Document" },
+                    type = docType
+                )
             })
         }
         GlassDialogs.list(this, "Reading Settings", options)

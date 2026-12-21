@@ -22,4 +22,10 @@
         android:adjustViewBounds="true"
         android:contentDescription="PDF Page"
         android:scaleType="fitCenter" />
+
+    <com.lumeread.app.ui.PdfLinkOverlayView
+        android:id="@+id/linkOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 </FrameLayout>

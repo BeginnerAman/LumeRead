@@ -13,6 +13,7 @@ import android.text.TextWatcher
 import android.view.View
 import android.view.animation.LinearInterpolator
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -25,6 +26,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.lumeread.app.data.DocScanner
 import com.lumeread.app.data.DocStore
 import com.lumeread.app.data.LibraryFilterEngine
+import com.lumeread.app.data.ShareHelper
+import java.io.File
 import com.lumeread.app.databinding.ActivityMainBinding
 import com.lumeread.app.model.CategoryChip
 import com.lumeread.app.model.DocItem
@@ -60,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private val selectedKeys = mutableSetOf<String>()
     private var scanJob: Job? = null
     private var pendingImportCategory: String? = null
+    private lateinit var backCallback: OnBackPressedCallback
 
     private val openDocPicker = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -102,6 +106,7 @@ class MainActivity : AppCompatActivity() {
         sortOrder = store.getSortOrder()
 
         applyInsets()
+        setupBackNavigation()
         setupAdapters()
         setupControls()
 
@@ -124,8 +129,40 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updatePermissionBanner()
-        if (allDocs.isNotEmpty()) {
-            renderLibrary()
+        pruneMissingLocalDocs()
+    }
+
+    private fun setupBackNavigation() {
+        backCallback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                when {
+                    selectionMode -> finishSelection()
+                    searchQuery.isNotEmpty() -> binding.etSearch.text?.clear()
+                }
+            }
+        }
+        onBackPressedDispatcher.addCallback(this, backCallback)
+    }
+
+    private fun pruneMissingLocalDocs() {
+        val cached = store.getCachedScannedDocs()
+        if (cached.isEmpty()) {
+            if (allDocs.isNotEmpty()) renderLibrary()
+            return
+        }
+        lifecycleScope.launch {
+            val pruned = withContext(Dispatchers.IO) {
+                cached.filter { doc ->
+                    val path = doc.filePath
+                    path.isNullOrBlank() || File(path).exists()
+                }
+            }
+            if (pruned.size != cached.size) {
+                store.saveCachedScannedDocs(pruned)
+                mergeAndRender(pruned)
+            } else if (allDocs.isNotEmpty()) {
+                renderLibrary()
+            }
         }
     }
 
@@ -212,10 +249,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnSelCategory.setOnClickListener {
             showAssignCategoryDialog(selectedKeys.toList())
         }
+        binding.btnSelDelete.setOnClickListener {
+            confirmBatchDelete()
+        }
         binding.btnSelClose.setOnClickListener {
-            selectionMode = false
-            selectedKeys.clear()
-            updateSelectionUI()
+            finishSelection()
         }
     }
 
@@ -336,6 +374,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateFloatingControls() {
+        if (::backCallback.isInitialized) {
+            backCallback.isEnabled = selectionMode || searchQuery.isNotEmpty()
+        }
         if (selectionMode) {
             binding.fabAdd.visibility = View.GONE
         } else {
@@ -468,6 +509,38 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun confirmBatchDelete() {
+        val targets = allDocs.filter { selectedKeys.contains(it.key) }
+        if (targets.isEmpty()) return
+        GlassDialogs.confirm(
+            context = this,
+            title = "Delete ${targets.size} file${if (targets.size == 1) "" else "s"}?",
+            message = "Selected files will be removed from your device/library.",
+            confirmText = "Delete",
+            isDestructive = true
+        ) {
+            lifecycleScope.launch {
+                val removedKeys = withContext(Dispatchers.IO) {
+                    buildSet {
+                        for (doc in targets) {
+                            if (DocScanner.deleteDocument(this@MainActivity, doc)) add(doc.key)
+                        }
+                    }
+                }
+                if (removedKeys.isNotEmpty()) {
+                    removedKeys.forEach { store.removeDocMetadata(it) }
+                    val updated = store.getCachedScannedDocs().filterNot { it.key in removedKeys }
+                    store.saveCachedScannedDocs(updated)
+                    mergeAndRender(updated)
+                    toast("Deleted ${removedKeys.size} file${if (removedKeys.size == 1) "" else "s"}")
+                } else {
+                    toast("Could not delete selected files")
+                }
+                finishSelection()
+            }
+        }
+    }
+
     private fun showDocOptions(item: DocItem) {
         val pinLabel = if (item.isPinned) "Unpin" else "Pin to top"
         GlassDialogs.list(
@@ -475,6 +548,9 @@ class MainActivity : AppCompatActivity() {
             title = item.displayName,
             options = listOf(
                 GlassDialogs.Option("Open") { openDocument(item) },
+                GlassDialogs.Option("Share") {
+                    ShareHelper.shareDocument(this, item.uriString, item.filePath, item.displayName, item.type)
+                },
                 GlassDialogs.Option(pinLabel) {
                     store.togglePinned(item.key)
                     mergeAndRender(store.getCachedScannedDocs())

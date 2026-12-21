@@ -16,6 +16,7 @@ object PdfAnnotationParser {
 
     const val MAX_PDF_BYTES = 24 * 1024 * 1024 // 24 MB safety cap for link scanning
     private const val MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024
+    private const val MAX_OBJSTM_COUNT = 256
     private const val MAX_PAGES_INDEXED = 5000
     private const val MAX_LINKS_PER_PAGE = 300
 
@@ -32,7 +33,7 @@ object PdfAnnotationParser {
         val text = String(pdfBytes, ISO_8859_1)
         if (!text.startsWith("%PDF-") && !text.take(1024).contains("%PDF-")) return emptyMap()
 
-        val objects = indexObjects(text)
+        val objects = indexObjects(text, pdfBytes)
         if (objects.isEmpty()) return emptyMap()
 
         val pageObjIds = resolveOrderedPageIds(objects, text)
@@ -75,7 +76,19 @@ object PdfAnnotationParser {
 
     private data class ObjSpan(val bodyStart: Int, val bodyEnd: Int)
 
-    private fun indexObjects(text: String): Map<Int, ObjSpan> {
+    private class ObjectIndex(
+        private val classic: Map<Int, ObjSpan>,
+        private val unpacked: Map<Int, String>
+    ) {
+        fun isEmpty(): Boolean = classic.isEmpty() && unpacked.isEmpty()
+        val keys: Set<Int> get() = classic.keys + unpacked.keys
+        fun getBody(text: String, objId: Int): String? {
+            classic[objId]?.let { return text.substring(it.bodyStart, it.bodyEnd) }
+            return unpacked[objId]
+        }
+    }
+
+    private fun indexObjects(text: String, pdfBytes: ByteArray): ObjectIndex {
         val map = HashMap<Int, ObjSpan>()
         val len = text.length
         var match = OBJ_HEADER_REGEX.find(text)
@@ -91,15 +104,74 @@ object PdfAnnotationParser {
                 match = match.next()
             }
         }
-        return map
+        val unpacked = extractCompressedObjectStreams(text, pdfBytes, map)
+        return ObjectIndex(map, unpacked)
     }
 
-    private fun getObjectBody(objects: Map<Int, ObjSpan>, text: String, objId: Int): String? {
-        val span = objects[objId] ?: return null
-        return text.substring(span.bodyStart, span.bodyEnd)
+    /**
+     * Decompresses `/Type /ObjStm` `/FlateDecode` streams used in modern PDF 1.5+ files
+     * so indirect link annotations (`/Subtype /Link`) and page nodes stay readable on Android 7–14.
+     */
+    private fun extractCompressedObjectStreams(
+        text: String,
+        pdfBytes: ByteArray,
+        classic: Map<Int, ObjSpan>
+    ): Map<Int, String> {
+        val unpacked = HashMap<Int, String>()
+        var processed = 0
+        for (span in classic.values) {
+            if (processed >= MAX_OBJSTM_COUNT) break
+            val headerEnd = text.indexOf("stream", startIndex = span.bodyStart)
+            if (headerEnd < 0 || headerEnd >= span.bodyEnd) continue
+            val dict = text.substring(span.bodyStart, headerEnd)
+            if (!Regex("""/Type\s*/ObjStm\b""").containsMatchIn(dict)) continue
+            if (!Regex("""/Filter\s*(?:\[\s*)?/FlateDecode\b""").containsMatchIn(dict)) continue
+
+            val nCount = Regex("""/N\s+(\d+)""").find(dict)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+            val firstOff = Regex("""/First\s+(\d+)""").find(dict)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+            if (nCount <= 0 || nCount > 2000 || firstOff <= 0) continue
+
+            var dataStart = headerEnd + 6
+            if (dataStart < span.bodyEnd && text[dataStart] == '\r') dataStart++
+            if (dataStart < span.bodyEnd && text[dataStart] == '\n') dataStart++
+            val endStream = text.indexOf("endstream", startIndex = dataStart)
+            if (endStream <= dataStart || endStream > span.bodyEnd) continue
+
+            var dataEnd = endStream
+            if (dataEnd > dataStart && text[dataEnd - 1] == '\n') dataEnd--
+            if (dataEnd > dataStart && text[dataEnd - 1] == '\r') dataEnd--
+            if (dataEnd <= dataStart || dataEnd > pdfBytes.size) continue
+
+            processed++
+            val inflated = safeInflate(pdfBytes.copyOfRange(dataStart, dataEnd)) ?: continue
+            val stmText = String(inflated, ISO_8859_1)
+            if (firstOff >= stmText.length) continue
+
+            val headerNums = NUM_REGEX.findAll(stmText.substring(0, firstOff))
+                .mapNotNull { it.value.toIntOrNull() }
+                .toList()
+            val pairs = minOf(nCount, headerNums.size / 2)
+            for (i in 0 until pairs) {
+                val objId = headerNums[i * 2]
+                val relStart = firstOff + headerNums[i * 2 + 1]
+                val relEnd = if (i + 1 < pairs) {
+                    firstOff + headerNums[(i + 1) * 2 + 1]
+                } else {
+                    stmText.length
+                }
+                if (relStart in 0 until relEnd && relEnd <= stmText.length && !classic.containsKey(objId)) {
+                    unpacked[objId] = stmText.substring(relStart, relEnd).trim()
+                }
+            }
+        }
+        return unpacked
     }
 
-    private fun resolveOrderedPageIds(objects: Map<Int, ObjSpan>, text: String): List<Int> {
+    private fun getObjectBody(objects: ObjectIndex, text: String, objId: Int): String? {
+        return objects.getBody(text, objId)
+    }
+
+    private fun resolveOrderedPageIds(objects: ObjectIndex, text: String): List<Int> {
         // Locate /Root catalog -> /Pages node
         var pagesRootId: Int? = null
         val rootMatch = Regex("""/Root\s+(\d+)\s+\d+\s+R""").findAll(text).lastOrNull()
@@ -111,8 +183,8 @@ object PdfAnnotationParser {
 
         // Fallback: find an object with /Type /Pages and no /Parent
         if (pagesRootId == null) {
-            for ((id, span) in objects) {
-                val body = text.substring(span.bodyStart, span.bodyEnd)
+            for (id in objects.keys) {
+                val body = getObjectBody(objects, text, id) ?: continue
                 if (Regex("""/Type\s*/Pages\b""").containsMatchIn(body) && !body.contains("/Parent")) {
                     pagesRootId = id
                     break
@@ -140,7 +212,7 @@ object PdfAnnotationParser {
     }
 
     private fun collectPageIds(
-        objects: Map<Int, ObjSpan>,
+        objects: ObjectIndex,
         text: String,
         nodeId: Int,
         visited: MutableSet<Int>,
@@ -159,7 +231,7 @@ object PdfAnnotationParser {
         }
     }
 
-    private fun resolveInheritedBox(objects: Map<Int, ObjSpan>, text: String, pageBody: String): FloatArray? {
+    private fun resolveInheritedBox(objects: ObjectIndex, text: String, pageBody: String): FloatArray? {
         extractNumberArray(pageBody, "/CropBox")?.let { if (it.size >= 4) return it }
         extractNumberArray(pageBody, "/MediaBox")?.let { if (it.size >= 4) return it }
 
@@ -175,7 +247,7 @@ object PdfAnnotationParser {
         return null
     }
 
-    private fun resolveRotate(objects: Map<Int, ObjSpan>, text: String, pageBody: String): Int {
+    private fun resolveRotate(objects: ObjectIndex, text: String, pageBody: String): Int {
         Regex("""/Rotate\s+(-?\d+)""").find(pageBody)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
         var parentId = extractSingleRef(pageBody, "/Parent")
         var guard = 0
@@ -188,7 +260,7 @@ object PdfAnnotationParser {
         return 0
     }
 
-    private fun resolveAnnotBodies(objects: Map<Int, ObjSpan>, text: String, pageBody: String): List<String> {
+    private fun resolveAnnotBodies(objects: ObjectIndex, text: String, pageBody: String): List<String> {
         val directBracket = extractBracketContent(pageBody, "/Annots")
         val content = if (directBracket != null) {
             directBracket
@@ -221,7 +293,7 @@ object PdfAnnotationParser {
     }
 
     private fun extractTarget(
-        objects: Map<Int, ObjSpan>,
+        objects: ObjectIndex,
         text: String,
         annotBody: String,
         pageIdToIndex: Map<Int, Int>,
@@ -249,7 +321,7 @@ object PdfAnnotationParser {
     }
 
     private fun resolveDestToPageIndex(
-        objects: Map<Int, ObjSpan>,
+        objects: ObjectIndex,
         text: String,
         dict: String,
         key: String,
@@ -277,7 +349,7 @@ object PdfAnnotationParser {
         return null
     }
 
-    private fun parseNamedDests(objects: Map<Int, ObjSpan>, text: String): Map<String, Int> {
+    private fun parseNamedDests(objects: ObjectIndex, text: String): Map<String, Int> {
         val map = HashMap<String, Int>()
         val destEntry = Regex("""\(([^()]{1,120})\)\s*\[\s*(\d+)\s+\d+\s+R""")
         for (m in destEntry.findAll(text)) {
@@ -291,7 +363,7 @@ object PdfAnnotationParser {
         return map
     }
 
-    private fun resolveDictValue(objects: Map<Int, ObjSpan>, text: String, body: String, key: String): String? {
+    private fun resolveDictValue(objects: ObjectIndex, text: String, body: String, key: String): String? {
         val keyRegex = Regex("""${Regex.escape(key)}\s*(<<|\d+\s+\d+\s+R)""")
         val m = keyRegex.find(body) ?: return null
         val token = m.groupValues[1]

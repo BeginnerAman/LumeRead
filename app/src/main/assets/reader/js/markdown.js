@@ -191,15 +191,20 @@ export function renderMarkdown(source, zipBaseDir = null) {
     return `<input type="checkbox" disabled${checked ? " checked" : ""}>`;
   };
 
-  // Allow our virtual /zip/ image URLs through DOMPurify safely
+  // Rewrite raw HTML <img src="./..."> inside ZIP bundles too, then pass through DOMPurify safely
   const parser = new Marked({ gfm: true, breaks: false, renderer });
   let html = parser.parse(source);
   if (zipBaseDir !== null) {
-    html = html.replace(/src="https:\/\/appassets\.androidplatform\.net\/zip\//g, 'src="/zip/');
+    html = html.replace(/<img\b([^>]*?)\bsrc=(["'])([^"']+)\2/gi, (full, attrs, quote, rawSrc) => {
+      const resolved = resolveZipImagePath(rawSrc, zipBaseDir);
+      if (!resolved) return full;
+      return `<img${attrs}src=${quote}${resolved}${quote}`;
+    });
+    html = html.replace(/src=(["'])https:\/\/appassets\.androidplatform\.net\/zip\//g, "src=$1/zip/");
   }
   const clean = sanitizeHtml(html).replace(
-    /src="\/zip\//g,
-    'src="https://appassets.androidplatform.net/zip/'
+    /src=(["'])\/zip\//g,
+    "src=$1https://appassets.androidplatform.net/zip/"
   );
   return { html: clean, toc };
 }
