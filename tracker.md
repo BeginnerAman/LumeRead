@@ -3,10 +3,10 @@
 > Single source of truth for progress, measurements, decisions, and risks.
 
 ## 1. Current Status
-- **Active Phase:** Complete — **`v1.0.0` Released**
+- **Active Phase:** Complete — **`v1.0.1` Released**
 - **Repository:** https://github.com/BeginnerAman/LumeRead *(public)*
-- **Latest Release:** https://github.com/BeginnerAman/LumeRead/releases/tag/v1.0.0
-- **Source Footprint:** 20 Kotlin source files, 5 JVM test suites, 3 offline JS modules, 59 XML resources
+- **Latest Release:** https://github.com/BeginnerAman/LumeRead/releases/tag/v1.0.1
+- **Source Footprint:** 21 Kotlin source files, 6 JVM test suites, 3 offline JS modules, 59 XML resources
 - **Static Audit:** `0` security / battery / performance issues
 
 ## 2. Phase Log
@@ -19,7 +19,8 @@
 | Phase 3 | Native PDF Reader + Clickable Links | Done | `4668e1f` | `50783510431` | Pass (59s) | Skipped (test-only) |
 | Phase 4 | Offline MD & TXT Engine (Lazy WebView) | Done | `b68b034` | `50783950462` | Pass (1m 7s) | Skipped (test-only) |
 | Phase 5 | KaTeX, Mermaid & Native ZIP Images | Done | `b68b034` | `50783950462` | Pass (1m 7s) | Skipped (test-only) |
-| Phase 6 | Audit, Hardening & v1.0.0 Release | Done | `b171b90` / `v1.0.0` | `50784295659` | Pass (2m 37s total) | Release **`2,111,144 B` (~2.01 MB)** / Debug **`5,418,637 B` (~5.17 MB)** |
+| Phase 6 | Audit, Hardening & v1.0.0 Release | Done | `b171b90` / `v1.0.0` | `50784295659` | Pass (2m 37s total) | Release `2,111,144 B` / Debug `5,418,637 B` |
+| Patch v1.0.1 | Context-aware Add Pill & Category Import | Done | `b5774df` / `v1.0.1` | `50788970464` | Pass | Release **`2,113,328 B` (~2.02 MB)** / Debug **`5,423,233 B` (~5.17 MB)** |
 
 ## 3. Target Performance & Size Budget
 
