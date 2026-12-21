@@ -40,7 +40,7 @@ object LibraryActionPolicy {
 
     /**
      * Note: Android file managers often classify `.md` as `application/octet-stream`,
-     * so MD/All intentionally include `*/*` fallback while PDF/ZIP can stay crisp.
+     * so MD/All intentionally include a wildcard MIME fallback while PDF/ZIP stay crisp.
      */
     fun resolvePickerMimeTypes(selectedType: DocType?): Array<String> = when (selectedType) {
         DocType.PDF -> arrayOf("application/pdf")
