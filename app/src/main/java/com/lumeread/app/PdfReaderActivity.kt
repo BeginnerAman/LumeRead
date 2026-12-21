@@ -55,6 +55,7 @@ class PdfReaderActivity : AppCompatActivity() {
     private var keepScreenOn: Boolean = false
     private var shouldPersistProgress: Boolean = false
     private var autoHideJob: Job? = null
+    private var tapLookupJob: Job? = null
     private val backStack = PdfBackStack(maxDepth = 5)
     private var activeUriString: String? = null
     private var activeFilePath: String? = null
@@ -188,7 +189,8 @@ class PdfReaderActivity : AppCompatActivity() {
         val viewH = child.height.toFloat()
         val crop = activeRenderer.getCropMeta(pageIndex)
 
-        lifecycleScope.launch {
+        tapLookupJob?.cancel()
+        tapLookupJob = lifecycleScope.launch {
             val links = activeRenderer.getLinks(pageIndex)
             val hit = PdfLinkHitTester.findLinkAt(links, localX, localY, viewW, viewH, crop)
             if (hit == null) {
@@ -488,6 +490,7 @@ class PdfReaderActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         autoHideJob?.cancel()
+        tapLookupJob?.cancel()
         backStack.clear()
         renderer?.close()
         renderer = null

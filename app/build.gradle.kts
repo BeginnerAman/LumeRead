@@ -11,8 +11,8 @@ android {
         applicationId = "com.lumeread.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.1.0"
+        versionCode = 5
+        versionName = "1.1.1"
     }
 
     val releaseKeystorePath = System.getenv("RELEASE_STORE_FILE")

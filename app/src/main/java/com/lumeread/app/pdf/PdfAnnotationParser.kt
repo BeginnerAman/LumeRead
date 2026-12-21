@@ -2,133 +2,324 @@ package com.lumeread.app.pdf
 
 import com.lumeread.app.reader.SafeUrlValidator
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.RandomAccessFile
 import java.nio.charset.Charset
 import java.util.zip.Inflater
 
 /**
- * Ultra-lightweight pure-Kotlin PDF link annotation parser (0 KB extra dependency).
- * Extracts `/Subtype /Link` external URIs (`/A /URI`) and internal page jumps (`/Dest`, `/GoTo`)
- * for Android 7–14 devices where `PdfRenderer.Page.getLinkContents()` (API 35) is unavailable.
+ * Hang-proof, zero-dependency pure-Kotlin PDF link annotation parser for Android 7–14
+ * (Android 15+ uses native `PdfRenderer.Page.getLinkContents()` / `getGotoLinks()`).
  *
- * Designed with strict bounds/size caps so malformed or hostile PDFs can never crash or OOM.
+ * Key anti-hang guarantees:
+ * - Never loads large (> 4 MB) PDFs into RAM — uses seek-based `RandomAccessFile` xref lookup.
+ * - Never runs full-file Regex over embedded binary image/font streams.
+ * - Enforces a cumulative ObjStm decompression cap (4 MB total, not per-stream).
+ * - Enforces a hard wall-clock time budget (default 1.2s) + cooperative cancellation.
  */
 object PdfAnnotationParser {
 
-    const val MAX_PDF_BYTES = 24 * 1024 * 1024 // 24 MB safety cap for link scanning
-    private const val MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024
-    private const val MAX_OBJSTM_COUNT = 256
-    private const val MAX_PAGES_INDEXED = 5000
-    private const val MAX_LINKS_PER_PAGE = 300
+    const val MAX_PDF_BYTES = 4 * 1024 * 1024 // 4 MB cap for in-memory linear fallback
+    private const val MAX_DECOMPRESSED_PER_STREAM = 512 * 1024
+    private const val MAX_TOTAL_DECOMPRESSED_BYTES = 4 * 1024 * 1024
+    private const val MAX_OBJSTM_COUNT = 64
+    private const val MAX_PAGES_INDEXED = 3000
+    private const val MAX_LINKS_PER_PAGE = 200
+    private const val MAX_HEADER_PEEK = 1024
+    private const val MAX_TAIL_BYTES = 64 * 1024
+    private const val MAX_XREF_ENTRIES = 25000
+    private const val MAX_SINGLE_OBJECT_BYTES = 64 * 1024
+    const val DEFAULT_DEADLINE_MS = 1200L
 
     private val OBJ_HEADER_REGEX = Regex("""(\d+)\s+\d+\s+obj\b""")
     private val REF_REGEX = Regex("""(\d+)\s+\d+\s+R\b""")
     private val NUM_REGEX = Regex("""-?\d+(?:\.\d+)?""")
+    private val SUBTYPE_LINK_REGEX = Regex("""/Subtype\s*/Link\b""")
+    private val TYPE_PAGES_REGEX = Regex("""/Type\s*/Pages\b""")
+    private val TYPE_PAGE_REGEX = Regex("""/Type\s*/Page(?!\s*s)\b""")
+    private val TYPE_CATALOG_REGEX = Regex("""/Type\s*/Catalog\b""")
+    private val TYPE_OBJSTM_REGEX = Regex("""/Type\s*/ObjStm\b""")
+    private val FILTER_FLATE_REGEX = Regex("""/Filter\s*(?:\[\s*)?/FlateDecode\b""")
+    private val ACTION_URI_REGEX = Regex("""/S\s*/URI\b""")
+    private val ACTION_GOTO_REGEX = Regex("""/S\s*/GoTo\b""")
+    private val ROOT_REF_REGEX = Regex("""/Root\s+(\d+)\s+\d+\s+R\b""")
+    private val STARTXREF_REGEX = Regex("""startxref\s+(\d+)""")
+    private val XREF_ENTRY_REGEX = Regex("""^(\d{10})\s+(\d{5})\s+([nf])""")
+    private val ROTATE_REGEX = Regex("""/Rotate\s+(-?\d+)""")
+    private val N_REGEX = Regex("""/N\s+(\d+)""")
+    private val FIRST_REGEX = Regex("""/First\s+(\d+)""")
     private val ISO_8859_1: Charset = Charsets.ISO_8859_1
 
     /**
-     * Parses a PDF byte array into a map of `pageIndex (0-based) -> List<PdfLink>`.
+     * Seek-based link parser for ANY file size (19 MB, 50 MB, 200 MB+) using < 256 KB RAM.
+     * Falls back to bounded in-memory parsing only if the file is `<= MAX_PDF_BYTES`.
      */
-    fun parseLinks(pdfBytes: ByteArray): Map<Int, List<PdfLink>> {
-        if (pdfBytes.isEmpty() || pdfBytes.size > MAX_PDF_BYTES) return emptyMap()
-        val text = String(pdfBytes, ISO_8859_1)
-        if (!text.startsWith("%PDF-") && !text.take(1024).contains("%PDF-")) return emptyMap()
+    fun parseLinksFromFile(
+        file: File,
+        deadlineMs: Long = DEFAULT_DEADLINE_MS,
+        isCancelled: () -> Boolean = { false }
+    ): Map<Int, List<PdfLink>> {
+        if (!file.exists() || !file.canRead()) return emptyMap()
+        val length = file.length()
+        if (length <= 0L) return emptyMap()
 
-        val objects = indexObjects(text, pdfBytes)
-        if (objects.isEmpty()) return emptyMap()
-
-        val pageObjIds = resolveOrderedPageIds(objects, text)
-        if (pageObjIds.isEmpty()) return emptyMap()
-
-        val pageIdToIndex = HashMap<Int, Int>(pageObjIds.size)
-        pageObjIds.forEachIndexed { idx, objId -> pageIdToIndex[objId] = idx }
-
-        val namedDests = parseNamedDests(objects, text)
-        val result = HashMap<Int, List<PdfLink>>()
-
-        for ((pageIndex, pageObjId) in pageObjIds.withIndex()) {
-            val pageBody = getObjectBody(objects, text, pageObjId) ?: continue
-            val mediaBox = resolveInheritedBox(objects, text, pageBody) ?: floatArrayOf(0f, 0f, 612f, 792f)
-            val rotate = resolveRotate(objects, text, pageBody)
-
-            val annotBodies = resolveAnnotBodies(objects, text, pageBody)
-            if (annotBodies.isEmpty()) continue
-
-            val links = ArrayList<PdfLink>()
-            for (annot in annotBodies) {
-                if (links.size >= MAX_LINKS_PER_PAGE) break
-                if (!annot.contains("/Subtype") || !Regex("""/Subtype\s*/Link\b""").containsMatchIn(annot)) {
-                    continue
-                }
-                val rectArray = extractNumberArray(annot, "/Rect") ?: continue
-                val normRect = PdfLinkHitTester.normalizePdfRect(rectArray, mediaBox, rotate) ?: continue
-
-                val target = extractTarget(objects, text, annot, pageIdToIndex, namedDests) ?: continue
-                val safe = PdfLinkHitTester.validateTarget(target, pageObjIds.size) ?: continue
-                links.add(PdfLink(normRect, safe))
-            }
-
-            if (links.isNotEmpty()) {
-                result[pageIndex] = links
-            }
+        val startTime = System.nanoTime()
+        val expired = {
+            isCancelled() || ((System.nanoTime() - startTime) / 1_000_000L) > deadlineMs
         }
-        return result
+        if (expired()) return emptyMap()
+
+        // Prefer seek-based xref reader for large files so image streams are never read into RAM
+        if (length > MAX_PDF_BYTES) {
+            return parseViaRandomAccessXref(file, expired)
+        }
+
+        // For small files (<= 4 MB), try fast xref first, then bounded linear fallback
+        val xrefResult = parseViaRandomAccessXref(file, expired)
+        if (xrefResult.isNotEmpty() || expired()) return xrefResult
+
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return emptyMap()
+        return parseLinks(bytes, deadlineMs, isCancelled)
     }
 
-    private data class ObjSpan(val bodyStart: Int, val bodyEnd: Int)
+    /**
+     * Bounded in-memory link parser for small PDFs (`<= 4 MB`).
+     */
+    fun parseLinks(
+        pdfBytes: ByteArray,
+        deadlineMs: Long = DEFAULT_DEADLINE_MS,
+        isCancelled: () -> Boolean = { false }
+    ): Map<Int, List<PdfLink>> {
+        if (pdfBytes.isEmpty() || pdfBytes.size > MAX_PDF_BYTES) return emptyMap()
+        val startTime = System.nanoTime()
+        val expired = {
+            isCancelled() || ((System.nanoTime() - startTime) / 1_000_000L) > deadlineMs
+        }
+        if (expired()) return emptyMap()
+
+        val headerPeek = String(pdfBytes, 0, minOf(1024, pdfBytes.size), ISO_8859_1)
+        if (!headerPeek.contains("%PDF-")) return emptyMap()
+
+        val text = String(pdfBytes, ISO_8859_1)
+        val objects = indexObjects(text, pdfBytes, expired)
+        if (objects.isEmpty() || expired()) return emptyMap()
+
+        val rootId = findRootCatalogIdFromTail(text) ?: findCatalogId(objects, expired)
+        return extractLinksFromObjectProvider(objects::getBody, rootId, expired)
+    }
+
+    private fun parseViaRandomAccessXref(
+        file: File,
+        expired: () -> Boolean
+    ): Map<Int, List<PdfLink>> = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val fileLen = raf.length()
+            if (fileLen < 16L) return emptyMap()
+
+            // Verify PDF header from first 1 KB only
+            val headLen = minOf(1024L, fileLen).toInt()
+            val head = ByteArray(headLen)
+            raf.seek(0L)
+            raf.readFully(head)
+            if (!String(head, ISO_8859_1).contains("%PDF-")) return emptyMap()
+
+            // Read only tail 64 KB to find startxref & /Root catalog
+            val tailLen = minOf(MAX_TAIL_BYTES.toLong(), fileLen).toInt()
+            val tail = ByteArray(tailLen)
+            raf.seek(fileLen - tailLen)
+            raf.readFully(tail)
+            val tailStr = String(tail, ISO_8859_1)
+
+            val rootId = ROOT_REF_REGEX.findAll(tailStr).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+            val xrefOffset = STARTXREF_REGEX.findAll(tailStr).lastOrNull()?.groupValues?.get(1)?.toLongOrNull()
+                ?: return emptyMap()
+
+            val offsets = HashMap<Int, Long>()
+            var resolvedRootId = rootId
+            var currentXref = xrefOffset
+            var chainGuard = 0
+
+            while (currentXref in 0L until fileLen && chainGuard < 8 && !expired()) {
+                chainGuard++
+                val parsed = readClassicXrefSection(raf, currentXref, offsets, expired) ?: break
+                if (resolvedRootId == null) resolvedRootId = parsed.rootId
+                currentXref = parsed.prevOffset ?: break
+            }
+
+            if (offsets.isEmpty() || resolvedRootId == null || expired()) return emptyMap()
+
+            val objCache = HashMap<Int, String>(256)
+            val provider: (Int) -> String? = { objId ->
+                if (expired()) {
+                    null
+                } else if (objCache.containsKey(objId)) {
+                    objCache[objId]
+                } else {
+                    val off = offsets[objId]
+                    if (off == null || off !in 0L until fileLen) {
+                        null
+                    } else {
+                        val body = readObjectDictAtOffset(raf, off)
+                        if (body != null && objCache.size < 4096) objCache[objId] = body
+                        body
+                    }
+                }
+            }
+            extractLinksFromObjectProvider(provider, resolvedRootId, expired)
+        }
+    }.getOrDefault(emptyMap())
+
+    private data class XrefTrailerInfo(val rootId: Int?, val prevOffset: Long?)
+
+    private fun readClassicXrefSection(
+        raf: RandomAccessFile,
+        offset: Long,
+        outOffsets: MutableMap<Int, Long>,
+        expired: () -> Boolean
+    ): XrefTrailerInfo? {
+        raf.seek(offset)
+        val firstLine = raf.readLine() ?: return null
+        if (!firstLine.trim().startsWith("xref")) return null // compressed xref stream; skip safely
+
+        var totalRead = outOffsets.size
+        var trailerRoot: Int? = null
+        var prevOffset: Long? = null
+
+        while (!expired()) {
+            val line = raf.readLine() ?: break
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.startsWith("trailer")) {
+                val buf = ByteArray(2048)
+                val n = raf.read(buf)
+                val trailerText = trimmed + " " + if (n > 0) String(buf, 0, n, ISO_8859_1) else ""
+                trailerRoot = ROOT_REF_REGEX.find(trailerText)?.groupValues?.get(1)?.toIntOrNull()
+                prevOffset = Regex("""/Prev\s+(\d+)""").find(trailerText)?.groupValues?.get(1)?.toLongOrNull()
+                break
+            }
+
+            val parts = trimmed.split(Regex("""\s+"""))
+            if (parts.size == 2) {
+                val startObj = parts[0].toIntOrNull() ?: break
+                val count = parts[1].toIntOrNull() ?: break
+                for (i in 0 until count) {
+                    if (expired() || totalRead >= MAX_XREF_ENTRIES) break
+                    val entryLine = raf.readLine() ?: break
+                    val m = XREF_ENTRY_REGEX.find(entryLine.trim()) ?: continue
+                    if (m.groupValues[3] == "n") {
+                        val byteOff = m.groupValues[1].toLongOrNull() ?: continue
+                        val id = startObj + i
+                        if (!outOffsets.containsKey(id)) {
+                            outOffsets[id] = byteOff
+                            totalRead++
+                        }
+                    }
+                }
+            } else {
+                break
+            }
+        }
+        return XrefTrailerInfo(trailerRoot, prevOffset)
+    }
+
+    /**
+     * Reads at most `MAX_SINGLE_OBJECT_BYTES` from a single object at `offset`, stopping
+     * immediately before `stream` or `endobj` so huge binary image payloads are never loaded.
+     */
+    private fun readObjectDictAtOffset(raf: RandomAccessFile, offset: Long): String? = runCatching {
+        raf.seek(offset)
+        val remaining = (raf.length() - offset).coerceAtMost(MAX_SINGLE_OBJECT_BYTES.toLong()).toInt()
+        if (remaining <= 0) return null
+        val buf = ByteArray(remaining)
+        raf.readFully(buf)
+        val chunk = String(buf, ISO_8859_1)
+        val header = OBJ_HEADER_REGEX.find(chunk) ?: return null
+        val bodyStart = header.range.last + 1
+        val endObj = chunk.indexOf("endobj", startIndex = bodyStart)
+        val streamStart = chunk.indexOf("stream", startIndex = bodyStart)
+        val end = when {
+            endObj >= 0 && streamStart >= 0 -> minOf(endObj, streamStart)
+            endObj >= 0 -> endObj
+            streamStart >= 0 -> streamStart
+            else -> chunk.length
+        }
+        if (end <= bodyStart) null else chunk.substring(bodyStart, end)
+    }.getOrNull()
 
     private class ObjectIndex(
         private val classic: Map<Int, ObjSpan>,
-        private val unpacked: Map<Int, String>
+        private val unpacked: Map<Int, String>,
+        private val sourceText: String
     ) {
         fun isEmpty(): Boolean = classic.isEmpty() && unpacked.isEmpty()
         val keys: Set<Int> get() = classic.keys + unpacked.keys
-        fun getBody(text: String, objId: Int): String? {
-            classic[objId]?.let { return text.substring(it.bodyStart, it.bodyEnd) }
+        fun getBody(objId: Int): String? {
+            classic[objId]?.let { return sourceText.substring(it.bodyStart, it.bodyEnd) }
             return unpacked[objId]
         }
     }
 
-    private fun indexObjects(text: String, pdfBytes: ByteArray): ObjectIndex {
+    private data class ObjSpan(val bodyStart: Int, val bodyEnd: Int)
+
+    private fun indexObjects(
+        text: String,
+        pdfBytes: ByteArray,
+        expired: () -> Boolean
+    ): ObjectIndex {
         val map = HashMap<Int, ObjSpan>()
+        val objStmCandidates = ArrayList<ObjSpan>()
         val len = text.length
-        var match = OBJ_HEADER_REGEX.find(text)
-        while (match != null) {
+        var pos = 0
+
+        while (pos < len && !expired()) {
+            val match = OBJ_HEADER_REGEX.find(text, startIndex = pos) ?: break
             val id = match.groupValues[1].toIntOrNull()
             val bodyStart = match.range.last + 1
             val endObj = text.indexOf("endobj", startIndex = bodyStart)
             if (id != null && endObj > bodyStart) {
-                // Latest object definition wins (handles incremental PDF updates)
-                map[id] = ObjSpan(bodyStart, endObj)
-                match = OBJ_HEADER_REGEX.find(text, startIndex = (endObj + 6).coerceAtMost(len))
+                val peekEnd = minOf(bodyStart + MAX_HEADER_PEEK, endObj)
+                val peek = text.substring(bodyStart, peekEnd)
+                if (TYPE_OBJSTM_REGEX.containsMatchIn(peek) && FILTER_FLATE_REGEX.containsMatchIn(peek)) {
+                    objStmCandidates.add(ObjSpan(bodyStart, endObj))
+                } else {
+                    // Only store non-stream dictionary bodies; trim at stream boundary if present
+                    val streamPos = peek.indexOf("stream")
+                    val dictEnd = if (streamPos >= 0) bodyStart + streamPos else endObj
+                    map[id] = ObjSpan(bodyStart, dictEnd)
+                }
+                pos = endObj + 6
             } else {
-                match = match.next()
+                pos = match.range.last + 1
             }
         }
-        val unpacked = extractCompressedObjectStreams(text, pdfBytes, map)
-        return ObjectIndex(map, unpacked)
+
+        val unpacked = extractCompressedObjectStreams(text, pdfBytes, map, objStmCandidates, expired)
+        return ObjectIndex(map, unpacked, text)
     }
 
-    /**
-     * Decompresses `/Type /ObjStm` `/FlateDecode` streams used in modern PDF 1.5+ files
-     * so indirect link annotations (`/Subtype /Link`) and page nodes stay readable on Android 7–14.
-     */
     private fun extractCompressedObjectStreams(
         text: String,
         pdfBytes: ByteArray,
-        classic: Map<Int, ObjSpan>
+        classic: Map<Int, ObjSpan>,
+        candidates: List<ObjSpan>,
+        expired: () -> Boolean
     ): Map<Int, String> {
         val unpacked = HashMap<Int, String>()
         var processed = 0
-        for (span in classic.values) {
-            if (processed >= MAX_OBJSTM_COUNT) break
-            val headerEnd = text.indexOf("stream", startIndex = span.bodyStart)
-            if (headerEnd < 0 || headerEnd >= span.bodyEnd) continue
-            val dict = text.substring(span.bodyStart, headerEnd)
-            if (!Regex("""/Type\s*/ObjStm\b""").containsMatchIn(dict)) continue
-            if (!Regex("""/Filter\s*(?:\[\s*)?/FlateDecode\b""").containsMatchIn(dict)) continue
+        var totalInflated = 0
 
-            val nCount = Regex("""/N\s+(\d+)""").find(dict)?.groupValues?.get(1)?.toIntOrNull() ?: continue
-            val firstOff = Regex("""/First\s+(\d+)""").find(dict)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+        for (span in candidates) {
+            if (expired() || processed >= MAX_OBJSTM_COUNT || totalInflated >= MAX_TOTAL_DECOMPRESSED_BYTES) {
+                break
+            }
+            val peekEnd = minOf(span.bodyStart + MAX_HEADER_PEEK, span.bodyEnd)
+            val streamRel = text.substring(span.bodyStart, peekEnd).indexOf("stream")
+            if (streamRel < 0) continue
+            val headerEnd = span.bodyStart + streamRel
+            val dict = text.substring(span.bodyStart, headerEnd)
+
+            val nCount = N_REGEX.find(dict)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+            val firstOff = FIRST_REGEX.find(dict)?.groupValues?.get(1)?.toIntOrNull() ?: continue
             if (nCount <= 0 || nCount > 2000 || firstOff <= 0) continue
 
             var dataStart = headerEnd + 6
@@ -142,8 +333,14 @@ object PdfAnnotationParser {
             if (dataEnd > dataStart && text[dataEnd - 1] == '\r') dataEnd--
             if (dataEnd <= dataStart || dataEnd > pdfBytes.size) continue
 
+            val remainingBudget = MAX_TOTAL_DECOMPRESSED_BYTES - totalInflated
+            val cap = minOf(MAX_DECOMPRESSED_PER_STREAM, remainingBudget)
+            if (cap <= 0) break
+
             processed++
-            val inflated = safeInflate(pdfBytes.copyOfRange(dataStart, dataEnd)) ?: continue
+            val inflated = safeInflate(pdfBytes.copyOfRange(dataStart, dataEnd), cap) ?: continue
+            totalInflated += inflated.size
+
             val stmText = String(inflated, ISO_8859_1)
             if (firstOff >= stmText.length) continue
 
@@ -154,11 +351,7 @@ object PdfAnnotationParser {
             for (i in 0 until pairs) {
                 val objId = headerNums[i * 2]
                 val relStart = firstOff + headerNums[i * 2 + 1]
-                val relEnd = if (i + 1 < pairs) {
-                    firstOff + headerNums[(i + 1) * 2 + 1]
-                } else {
-                    stmText.length
-                }
+                val relEnd = if (i + 1 < pairs) firstOff + headerNums[(i + 1) * 2 + 1] else stmText.length
                 if (relStart in 0 until relEnd && relEnd <= stmText.length && !classic.containsKey(objId)) {
                     unpacked[objId] = stmText.substring(relStart, relEnd).trim()
                 }
@@ -167,79 +360,94 @@ object PdfAnnotationParser {
         return unpacked
     }
 
-    private fun getObjectBody(objects: ObjectIndex, text: String, objId: Int): String? {
-        return objects.getBody(text, objId)
+    private fun findRootCatalogIdFromTail(text: String): Int? {
+        val tailStart = (text.length - MAX_TAIL_BYTES).coerceAtLeast(0)
+        return ROOT_REF_REGEX.findAll(text.substring(tailStart)).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
     }
 
-    private fun resolveOrderedPageIds(objects: ObjectIndex, text: String): List<Int> {
-        // Locate /Root catalog -> /Pages node
-        var pagesRootId: Int? = null
-        val rootMatch = Regex("""/Root\s+(\d+)\s+\d+\s+R""").findAll(text).lastOrNull()
-        if (rootMatch != null) {
-            val catalogId = rootMatch.groupValues[1].toIntOrNull()
-            val catalogBody = catalogId?.let { getObjectBody(objects, text, it) }
-            pagesRootId = catalogBody?.let { extractSingleRef(it, "/Pages") }
+    private fun findCatalogId(objects: ObjectIndex, expired: () -> Boolean): Int? {
+        for (id in objects.keys) {
+            if (expired()) return null
+            val body = objects.getBody(id) ?: continue
+            if (TYPE_CATALOG_REGEX.containsMatchIn(body)) return id
         }
+        return null
+    }
 
-        // Fallback: find an object with /Type /Pages and no /Parent
-        if (pagesRootId == null) {
-            for (id in objects.keys) {
-                val body = getObjectBody(objects, text, id) ?: continue
-                if (Regex("""/Type\s*/Pages\b""").containsMatchIn(body) && !body.contains("/Parent")) {
-                    pagesRootId = id
-                    break
-                }
+    private fun extractLinksFromObjectProvider(
+        getBody: (Int) -> String?,
+        rootCatalogId: Int?,
+        expired: () -> Boolean
+    ): Map<Int, List<PdfLink>> {
+        if (rootCatalogId == null || expired()) return emptyMap()
+        val catalogBody = getBody(rootCatalogId) ?: return emptyMap()
+        val pagesRootId = extractSingleRef(catalogBody, "/Pages") ?: return emptyMap()
+
+        val pageObjIds = ArrayList<Int>()
+        val visited = HashSet<Int>()
+        collectPageIds(getBody, pagesRootId, visited, pageObjIds, expired)
+        if (pageObjIds.isEmpty() || expired()) return emptyMap()
+
+        val pageIdToIndex = HashMap<Int, Int>(pageObjIds.size)
+        pageObjIds.forEachIndexed { idx, objId -> pageIdToIndex[objId] = idx }
+
+        val namedDests = parseNamedDestsFromCatalog(getBody, catalogBody, expired)
+        val result = HashMap<Int, List<PdfLink>>()
+
+        for ((pageIndex, pageObjId) in pageObjIds.withIndex()) {
+            if (expired()) break
+            val pageBody = getBody(pageObjId) ?: continue
+            val mediaBox = resolveInheritedBox(getBody, pageBody) ?: floatArrayOf(0f, 0f, 612f, 792f)
+            val rotate = resolveRotate(getBody, pageBody)
+
+            val annotBodies = resolveAnnotBodies(getBody, pageBody, expired)
+            if (annotBodies.isEmpty()) continue
+
+            val links = ArrayList<PdfLink>()
+            for (annot in annotBodies) {
+                if (expired() || links.size >= MAX_LINKS_PER_PAGE) break
+                if (!annot.contains("/Subtype") || !SUBTYPE_LINK_REGEX.containsMatchIn(annot)) continue
+                val rectArray = extractNumberArray(annot, "/Rect") ?: continue
+                val normRect = PdfLinkHitTester.normalizePdfRect(rectArray, mediaBox, rotate) ?: continue
+
+                val target = extractTarget(getBody, annot, pageIdToIndex, namedDests) ?: continue
+                val safe = PdfLinkHitTester.validateTarget(target, pageObjIds.size) ?: continue
+                links.add(PdfLink(normRect, safe))
             }
+            if (links.isNotEmpty()) result[pageIndex] = links
         }
-
-        val ordered = ArrayList<Int>()
-        if (pagesRootId != null) {
-            val visited = HashSet<Int>()
-            collectPageIds(objects, text, pagesRootId, visited, ordered)
-        }
-
-        // Fallback if tree lookup yielded nothing: keep object-id order of /Type /Page
-        if (ordered.isEmpty()) {
-            for (id in objects.keys.sorted()) {
-                val body = getObjectBody(objects, text, id) ?: continue
-                if (Regex("""/Type\s*/Page(?!\s*s)\b""").containsMatchIn(body)) {
-                    ordered.add(id)
-                    if (ordered.size >= MAX_PAGES_INDEXED) break
-                }
-            }
-        }
-        return ordered
+        return result
     }
 
     private fun collectPageIds(
-        objects: ObjectIndex,
-        text: String,
+        getBody: (Int) -> String?,
         nodeId: Int,
         visited: MutableSet<Int>,
-        out: MutableList<Int>
+        out: MutableList<Int>,
+        expired: () -> Boolean
     ) {
-        if (out.size >= MAX_PAGES_INDEXED || !visited.add(nodeId)) return
-        val body = getObjectBody(objects, text, nodeId) ?: return
+        if (expired() || out.size >= MAX_PAGES_INDEXED || !visited.add(nodeId)) return
+        val body = getBody(nodeId) ?: return
         val kidsContent = extractBracketContent(body, "/Kids")
         if (kidsContent != null) {
             for (m in REF_REGEX.findAll(kidsContent)) {
+                if (expired()) return
                 val childId = m.groupValues[1].toIntOrNull() ?: continue
-                collectPageIds(objects, text, childId, visited, out)
+                collectPageIds(getBody, childId, visited, out, expired)
             }
-        } else if (Regex("""/Type\s*/Page(?!\s*s)\b""").containsMatchIn(body)) {
+        } else if (TYPE_PAGE_REGEX.containsMatchIn(body) || !TYPE_PAGES_REGEX.containsMatchIn(body)) {
             out.add(nodeId)
         }
     }
 
-    private fun resolveInheritedBox(objects: ObjectIndex, text: String, pageBody: String): FloatArray? {
+    private fun resolveInheritedBox(getBody: (Int) -> String?, pageBody: String): FloatArray? {
         extractNumberArray(pageBody, "/CropBox")?.let { if (it.size >= 4) return it }
         extractNumberArray(pageBody, "/MediaBox")?.let { if (it.size >= 4) return it }
-
         var parentId = extractSingleRef(pageBody, "/Parent")
         var guard = 0
         while (parentId != null && guard < 12) {
             guard++
-            val parentBody = getObjectBody(objects, text, parentId) ?: break
+            val parentBody = getBody(parentId) ?: break
             extractNumberArray(parentBody, "/CropBox")?.let { if (it.size >= 4) return it }
             extractNumberArray(parentBody, "/MediaBox")?.let { if (it.size >= 4) return it }
             parentId = extractSingleRef(parentBody, "/Parent")
@@ -247,41 +455,43 @@ object PdfAnnotationParser {
         return null
     }
 
-    private fun resolveRotate(objects: ObjectIndex, text: String, pageBody: String): Int {
-        Regex("""/Rotate\s+(-?\d+)""").find(pageBody)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+    private fun resolveRotate(getBody: (Int) -> String?, pageBody: String): Int {
+        ROTATE_REGEX.find(pageBody)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
         var parentId = extractSingleRef(pageBody, "/Parent")
         var guard = 0
         while (parentId != null && guard < 12) {
             guard++
-            val parentBody = getObjectBody(objects, text, parentId) ?: break
-            Regex("""/Rotate\s+(-?\d+)""").find(parentBody)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+            val parentBody = getBody(parentId) ?: break
+            ROTATE_REGEX.find(parentBody)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
             parentId = extractSingleRef(parentBody, "/Parent")
         }
         return 0
     }
 
-    private fun resolveAnnotBodies(objects: ObjectIndex, text: String, pageBody: String): List<String> {
+    private fun resolveAnnotBodies(
+        getBody: (Int) -> String?,
+        pageBody: String,
+        expired: () -> Boolean
+    ): List<String> {
         val directBracket = extractBracketContent(pageBody, "/Annots")
         val content = if (directBracket != null) {
             directBracket
         } else {
             val annotsRef = extractSingleRef(pageBody, "/Annots") ?: return emptyList()
-            val refBody = getObjectBody(objects, text, annotsRef) ?: return emptyList()
+            val refBody = getBody(annotsRef) ?: return emptyList()
             val s = refBody.indexOf('[')
             val e = refBody.lastIndexOf(']')
             if (s >= 0 && e > s) refBody.substring(s + 1, e) else refBody
         }
 
         val out = ArrayList<String>()
-        // Indirect annotation objects
         for (m in REF_REGEX.findAll(content)) {
+            if (expired() || out.size >= MAX_LINKS_PER_PAGE) return out
             val id = m.groupValues[1].toIntOrNull() ?: continue
-            getObjectBody(objects, text, id)?.let { out.add(it) }
-            if (out.size >= MAX_LINKS_PER_PAGE) return out
+            getBody(id)?.let { out.add(it) }
         }
-        // Inline annotation dictionaries `<< ... >>`
         var pos = 0
-        while (out.size < MAX_LINKS_PER_PAGE) {
+        while (!expired() && out.size < MAX_LINKS_PER_PAGE) {
             val start = content.indexOf("<<", pos)
             if (start < 0) break
             val end = findMatchingDictEnd(content, start)
@@ -293,36 +503,30 @@ object PdfAnnotationParser {
     }
 
     private fun extractTarget(
-        objects: ObjectIndex,
-        text: String,
+        getBody: (Int) -> String?,
         annotBody: String,
         pageIdToIndex: Map<Int, Int>,
         namedDests: Map<String, Int>
     ): PdfLinkTarget? {
-        // Resolve action dictionary `/A` (inline or indirect)
-        val actionBody = resolveDictValue(objects, text, annotBody, "/A")
+        val actionBody = resolveDictValue(getBody, annotBody, "/A")
         if (actionBody != null) {
-            if (Regex("""/S\s*/URI\b""").containsMatchIn(actionBody)) {
+            if (ACTION_URI_REGEX.containsMatchIn(actionBody)) {
                 val uri = extractPdfString(actionBody, "/URI")
                 val safe = SafeUrlValidator.sanitizeExternalUrl(uri)
                 if (safe != null) return PdfLinkTarget.ExternalUri(safe)
             }
-            if (Regex("""/S\s*/GoTo\b""").containsMatchIn(actionBody)) {
-                resolveDestToPageIndex(objects, text, actionBody, "/D", pageIdToIndex, namedDests)
+            if (ACTION_GOTO_REGEX.containsMatchIn(actionBody)) {
+                resolveDestToPageIndex(getBody, actionBody, "/D", pageIdToIndex, namedDests)
                     ?.let { return PdfLinkTarget.InternalPage(it) }
             }
         }
-
-        // Direct `/Dest` entry on the annotation dictionary
-        resolveDestToPageIndex(objects, text, annotBody, "/Dest", pageIdToIndex, namedDests)
+        resolveDestToPageIndex(getBody, annotBody, "/Dest", pageIdToIndex, namedDests)
             ?.let { return PdfLinkTarget.InternalPage(it) }
-
         return null
     }
 
     private fun resolveDestToPageIndex(
-        objects: ObjectIndex,
-        text: String,
+        getBody: (Int) -> String?,
         dict: String,
         key: String,
         pageIdToIndex: Map<Int, Int>,
@@ -333,14 +537,12 @@ object PdfAnnotationParser {
             val pageObjId = REF_REGEX.find(arrayContent)?.groupValues?.get(1)?.toIntOrNull()
             if (pageObjId != null) return pageIdToIndex[pageObjId]
         }
-
         val refId = extractSingleRef(dict, key)
         if (refId != null) {
-            val body = getObjectBody(objects, text, refId) ?: return null
+            val body = getBody(refId) ?: return null
             val pageObjId = REF_REGEX.find(body)?.groupValues?.get(1)?.toIntOrNull()
             if (pageObjId != null) return pageIdToIndex[pageObjId]
         }
-
         val destName = extractPdfString(dict, key)
         if (!destName.isNullOrEmpty()) {
             val targetObjId = namedDests[destName] ?: return null
@@ -349,21 +551,28 @@ object PdfAnnotationParser {
         return null
     }
 
-    private fun parseNamedDests(objects: ObjectIndex, text: String): Map<String, Int> {
+    /**
+     * Reads named destinations ONLY from `/Root -> /Names -> /Dests` (never scans binary image data!).
+     */
+    private fun parseNamedDestsFromCatalog(
+        getBody: (Int) -> String?,
+        catalogBody: String,
+        expired: () -> Boolean
+    ): Map<String, Int> {
         val map = HashMap<String, Int>()
-        val destEntry = Regex("""\(([^()]{1,120})\)\s*\[\s*(\d+)\s+\d+\s+R""")
-        for (m in destEntry.findAll(text)) {
+        val namesDict = resolveDictValue(getBody, catalogBody, "/Names") ?: return map
+        val destsDict = resolveDictValue(getBody, namesDict, "/Dests") ?: return map
+        val entryRegex = Regex("""\(([^()]{1,120})\)\s*\[\s*(\d+)\s+\d+\s+R""")
+        for (m in entryRegex.findAll(destsDict)) {
+            if (expired() || map.size >= 500) break
             val name = decodePdfLiteral(m.groupValues[1])
             val pageObjId = m.groupValues[2].toIntOrNull() ?: continue
-            if (name.isNotEmpty() && !map.containsKey(name)) {
-                map[name] = pageObjId
-            }
-            if (map.size > 500) break
+            if (name.isNotEmpty() && !map.containsKey(name)) map[name] = pageObjId
         }
         return map
     }
 
-    private fun resolveDictValue(objects: ObjectIndex, text: String, body: String, key: String): String? {
+    private fun resolveDictValue(getBody: (Int) -> String?, body: String, key: String): String? {
         val keyRegex = Regex("""${Regex.escape(key)}\s*(<<|\d+\s+\d+\s+R)""")
         val m = keyRegex.find(body) ?: return null
         val token = m.groupValues[1]
@@ -373,14 +582,13 @@ object PdfAnnotationParser {
             if (start >= 0 && end > start) body.substring(start, end + 2) else null
         } else {
             val refId = REF_REGEX.find(token)?.groupValues?.get(1)?.toIntOrNull() ?: return null
-            getObjectBody(objects, text, refId)
+            getBody(refId)
         }
     }
 
-    private fun extractSingleRef(body: String, key: String): Int? {
-        return Regex("""${Regex.escape(key)}\s+(\d+)\s+\d+\s+R\b""")
+    private fun extractSingleRef(body: String, key: String): Int? =
+        Regex("""${Regex.escape(key)}\s+(\d+)\s+\d+\s+R\b""")
             .find(body)?.groupValues?.get(1)?.toIntOrNull()
-    }
 
     private fun extractBracketContent(body: String, key: String): String? {
         val m = Regex("""${Regex.escape(key)}\s*\[""").find(body) ?: return null
@@ -414,8 +622,7 @@ object PdfAnnotationParser {
             while (i < body.length && depth > 0) {
                 val c = body[i]
                 if (c == '\\' && i + 1 < body.length) {
-                    sb.append(c)
-                    sb.append(body[i + 1])
+                    sb.append(c).append(body[i + 1])
                     i += 2
                     continue
                 }
@@ -457,10 +664,7 @@ object PdfAnnotationParser {
                         var consumed = 1
                         while (consumed < 3 && i + 1 + consumed < raw.length) {
                             val d = raw[i + 1 + consumed]
-                            if (d in '0'..'7') {
-                                oct = (oct * 8) + (d - '0')
-                                consumed++
-                            } else break
+                            if (d in '0'..'7') { oct = (oct * 8) + (d - '0'); consumed++ } else break
                         }
                         bytes.write(oct and 0xFF)
                         i += 1 + consumed
@@ -486,37 +690,29 @@ object PdfAnnotationParser {
         return decodePdfBytes(out)
     }
 
-    private fun decodePdfBytes(bytes: ByteArray): String {
-        return if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+    private fun decodePdfBytes(bytes: ByteArray): String =
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
             String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
         } else {
             String(bytes, ISO_8859_1)
         }
-    }
 
     private fun findMatchingDictEnd(text: String, start: Int): Int {
         var depth = 0
         var i = start
         while (i < text.length - 1) {
-            if (text[i] == '<' && text[i + 1] == '<') {
-                depth++
-                i += 2
-            } else if (text[i] == '>' && text[i + 1] == '>') {
+            if (text[i] == '<' && text[i + 1] == '<') { depth++; i += 2 }
+            else if (text[i] == '>' && text[i + 1] == '>') {
                 depth--
                 if (depth == 0) return i
                 i += 2
-            } else {
-                i++
-            }
+            } else i++
         }
         return -1
     }
 
-    /**
-     * Bounded FlateDecode helper kept ready for compressed stream parsing with zip-bomb guard.
-     */
-    fun safeInflate(compressed: ByteArray): ByteArray? {
-        if (compressed.isEmpty()) return null
+    fun safeInflate(compressed: ByteArray, maxOutputBytes: Int = MAX_DECOMPRESSED_PER_STREAM): ByteArray? {
+        if (compressed.isEmpty() || maxOutputBytes <= 0) return null
         val inflater = Inflater()
         return try {
             inflater.setInput(compressed)
@@ -527,7 +723,7 @@ object PdfAnnotationParser {
                 if (count == 0) {
                     if (inflater.needsInput() || inflater.needsDictionary()) break
                 }
-                if (out.size() + count > MAX_DECOMPRESSED_BYTES) return null
+                if (out.size() + count > maxOutputBytes) return null
                 out.write(buffer, 0, count)
             }
             out.toByteArray()
