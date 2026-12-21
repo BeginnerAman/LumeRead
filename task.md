@@ -55,4 +55,4 @@
 - [x] Static security, battery & performance audit (**0 issues**)
 - [x] Hardened manifest (`allowBackup="false"`, `usesCleartextTraffic="false"`), bumped `versionName = "1.0.0"` (`versionCode = 2`)
 - [x] Final professional `README.md`
-- [ ] Push `v1.0.0` tag, verify GitHub Actions build + published `LumeRead-release.apk` & `LumeRead-debug.apk`
+- [x] Push `v1.0.0` tag, verify GitHub Actions build + published `LumeRead-release.apk` (`2,111,144 B` / ~2.01 MB) & `LumeRead-debug.apk` (`5,418,637 B` / ~5.17 MB)

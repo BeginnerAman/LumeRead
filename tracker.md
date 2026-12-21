@@ -3,8 +3,9 @@
 > Single source of truth for progress, measurements, decisions, and risks.
 
 ## 1. Current Status
-- **Active Phase:** Phase 6 — Final `v1.0.0` Release Build
+- **Active Phase:** Complete — **`v1.0.0` Released**
 - **Repository:** https://github.com/BeginnerAman/LumeRead *(public)*
+- **Latest Release:** https://github.com/BeginnerAman/LumeRead/releases/tag/v1.0.0
 - **Source Footprint:** 20 Kotlin source files, 5 JVM test suites, 3 offline JS modules, 59 XML resources
 - **Static Audit:** `0` security / battery / performance issues
 
@@ -18,14 +19,14 @@
 | Phase 3 | Native PDF Reader + Clickable Links | Done | `4668e1f` | `50783510431` | Pass (59s) | Skipped (test-only) |
 | Phase 4 | Offline MD & TXT Engine (Lazy WebView) | Done | `b68b034` | `50783950462` | Pass (1m 7s) | Skipped (test-only) |
 | Phase 5 | KaTeX, Mermaid & Native ZIP Images | Done | `b68b034` | `50783950462` | Pass (1m 7s) | Skipped (test-only) |
-| Phase 6 | Audit, Hardening & v1.0.0 Release | In Progress | pending | pending | — | Triggering `v1.0.0` |
+| Phase 6 | Audit, Hardening & v1.0.0 Release | Done | `b171b90` / `v1.0.0` | `50784295659` | Pass (2m 37s total) | Release **`2,111,144 B` (~2.01 MB)** / Debug **`5,418,637 B` (~5.17 MB)** |
 
 ## 3. Target Performance & Size Budget
 
 | Metric | Target | Current |
 | --- | --- | --- |
 | Release APK Size (core skeleton, Phase 1) | ≤ 1.0 MB | `624,790 B` (~610 KB) |
-| Release APK Size (full app + KaTeX + Mermaid) | ≤ 3.5 MB | Pending `v1.0.0` build |
+| Release APK Size (full app + KaTeX + Mermaid) | ≤ 3.5 MB | **`2,111,144 B` (~2.01 MB)** ✅ |
 | Idle Library Background Services / Wake Locks | `0` | `0` |
 | Extra PDF Engine / Link Library | `0 KB` | `0 KB` (built-in `PdfRenderer` + pure-Kotlin `/Annots`) |
 | Extra ZIP Library | `0 KB` | `0 KB` (built-in `java.util.zip`) |
