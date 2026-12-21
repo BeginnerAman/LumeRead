@@ -491,8 +491,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openDocument(item: DocItem) {
-        // Phase 3 wires PdfReaderActivity; Phase 4 wires TextDocReaderActivity.
-        toast("Opening ${item.type.label}: ${item.displayName} (reader wired in Phase 3/4)")
+        if (item.type == DocType.PDF) {
+            val intent = Intent(this, PdfReaderActivity::class.java).apply {
+                putExtra(PdfReaderActivity.EXTRA_URI, item.uriString)
+                putExtra(PdfReaderActivity.EXTRA_KEY, item.key)
+                putExtra(PdfReaderActivity.EXTRA_PATH, item.filePath)
+                putExtra(PdfReaderActivity.EXTRA_TITLE, item.displayName)
+            }
+            startActivity(intent)
+        } else {
+            // Phase 4 wires TextDocReaderActivity for MD, TXT, and ZIP.
+            toast("Opening ${item.type.label}: ${item.displayName} (reader wired in Phase 4)")
+        }
     }
 
     private fun hasStorageAccess(): Boolean {
