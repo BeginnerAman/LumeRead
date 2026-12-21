@@ -500,8 +500,14 @@ class MainActivity : AppCompatActivity() {
             }
             startActivity(intent)
         } else {
-            // Phase 4 wires TextDocReaderActivity for MD, TXT, and ZIP.
-            toast("Opening ${item.type.label}: ${item.displayName} (reader wired in Phase 4)")
+            val intent = Intent(this, TextDocReaderActivity::class.java).apply {
+                putExtra(TextDocReaderActivity.EXTRA_URI, item.uriString)
+                putExtra(TextDocReaderActivity.EXTRA_KEY, item.key)
+                putExtra(TextDocReaderActivity.EXTRA_PATH, item.filePath)
+                putExtra(TextDocReaderActivity.EXTRA_TITLE, item.displayName)
+                putExtra(TextDocReaderActivity.EXTRA_TYPE, item.type.name)
+            }
+            startActivity(intent)
         }
     }
 

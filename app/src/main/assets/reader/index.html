@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self';" />
+  <title>LumeRead</title>
+  <link rel="stylesheet" href="./css/tokens.css" />
+  <link rel="stylesheet" href="./css/markdown.css" />
+</head>
+<body>
+  <main id="content" class="reader-canvas" role="main">
+    <article id="article" class="markdown-body"></article>
+    <pre id="plain" class="plain-text-view" hidden></pre>
+  </main>
+  <script type="module" src="./js/reader.js"></script>
+</body>
+</html>
