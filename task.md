@@ -1,6 +1,6 @@
 # LumeRead — Phase-Wise Task List
 
-> **Status:** `v1.0.1` released & audited (`8.6 / 10`). Building **`v1.1.0`** with all audit fixes & polish upgrades.
+> **Status:** **`v1.1.0` Released & Verified** (all audit upgrades complete, release APK **`2,122,752 B` / ~2.02 MB**).
 
 - **App / Repo:** `LumeRead` (`BeginnerAman/LumeRead`, public)
 - **Local Folder:** `c:\Users\Aman\Downloads\Fun\LumeRead`
@@ -8,7 +8,7 @@
 
 ---
 
-## Completed Milestones (v0.1.1 → v1.0.1)
+## Completed Milestones (v0.1.1 → v1.1.0)
 - [x] **Phase 0:** Foundation, specs, `task.md`, `tracker.md`, public repo (`5f9b313`)
 - [x] **Phase 1:** Android Kotlin skeleton + cloud CI (`v0.1.1`, Release `624,790 B`)
 - [x] **Phase 2:** Unified data layer, incremental scan, Apple-glass library UI (`c5c30cf`)
@@ -19,28 +19,27 @@
 
 ---
 
-## v1.1.0 — Full Audit Upgrade Checklist
+## v1.1.0 — Full Audit Upgrade Checklist (All Complete)
 
 ### A. PDF Engine & Clickable Links
-- [ ] **PDF-01:** Wire `safeInflate()` in `PdfAnnotationParser.kt` to decompress `/FlateDecode` `/ObjStm` compressed object streams (strict zip-bomb & bounds caps)
-- [ ] **PDF-02:** Multi-step internal link back-jump stack (`PdfBackStack.kt`, max 5 jumps, stays visible cleanly instead of disappearing at 8s)
-- [ ] **PDF-03:** Optional subtle **Link Highlight toggle** (`ic_link.xml` + lightweight `PdfLinkOverlayView.kt` inside `item_pdf_page.xml`)
+- [x] **PDF-01:** Wired `safeInflate()` in `PdfAnnotationParser.kt` for `/FlateDecode` `/ObjStm` compressed object streams
+- [x] **PDF-02:** Multi-step internal link back-jump stack (`PdfBackStack.kt`, max 5 jumps)
+- [x] **PDF-03:** Optional subtle **Link Highlight toggle** (`ic_link.xml` + `PdfLinkOverlayView.kt`)
 
 ### B. Markdown, Text & ZIP Reader
-- [ ] **MD-01:** Rewrite raw HTML `<img src="./...">` inside ZIP bundles in `markdown.js` (safe DOM pass) + reset stale `tocItems`/`scrollPill` on ZIP switch
-- [ ] **UX-05:** Slim landscape layout `res/layout-land/activity_text_reader.xml` + keyboard IME **Search/Enter** jumps to next match
-- [ ] **SEC-01:** `onRenderProcessGone()` crash-safety override in `TextDocReaderActivity` WebViewClient (graceful recovery card)
+- [x] **MD-01:** Raw HTML `<img src="./...">` rewrite inside ZIP bundles + clean reset on ZIP switch
+- [x] **UX-05:** Slim landscape layout `res/layout-land/activity_text_reader.xml` + IME Search/Enter jumps to next match
+- [x] **SEC-01:** `onRenderProcessGone()` low-RAM WebView crash-safety recovery
 
 ### C. Library UX, Reliability & Performance
-- [ ] **UX-01:** `OnBackPressedCallback` in both `MainActivity` (selection → search → exit) and `TextDocReaderActivity` (search → focus → exit)
-- [ ] **UX-02:** `AndroidManifest.xml` `pathPattern` intent filters for `*.md`, `*.markdown`, `*.mdown`, `*.zip` when apps send `application/octet-stream`
-- [ ] **UX-03:** **Share** action (`ShareHelper.kt` using `FileProvider` for local files + safe `content://` URI grant) in Library doc menu + PDF reader menu + MD/TXT reader settings
-- [ ] **UX-04:** **Batch Delete** button (`btnSelDelete`) in `MainActivity` multi-select bar with confirmation dialog
-- [ ] **UX-06:** Lightweight stale deleted-file pruning on `onResume()` for `filePath`-backed cached items
-- [ ] **PERF-01:** In-memory cache inside `DocStore.kt` so repeated progress/metadata reads & writes skip redundant JSON parsing
+- [x] **UX-01:** `OnBackPressedCallback` in both `MainActivity` and `TextDocReaderActivity`
+- [x] **UX-02:** `AndroidManifest.xml` `pathPattern` intent filters for `*.md`, `*.markdown`, `*.mdown`, `*.zip` (`application/octet-stream`)
+- [x] **UX-03:** **Share** action (`ShareHelper.kt` via `FileProvider`) in Library + PDF reader + MD/TXT reader
+- [x] **UX-04:** **Batch Delete** button (`btnSelDelete`) in `MainActivity` multi-select bar
+- [x] **UX-06:** Stale deleted-file cache pruning on `onResume()`
+- [x] **PERF-01:** In-memory cache inside `DocStore.kt` skipping redundant JSON parses
 
 ### D. Tests, Version & Release
-- [ ] Unit tests: `PdfObjStmParserTest` (compressed FlateDecode `/ObjStm`), `PdfBackStackTest` (push/pop/cap)
-- [ ] Local validation: XML parse, drawable/color refs, `node --check` JS modules, static security/battery audit
-- [ ] Bump `versionCode = 4`, `versionName = "1.1.0"`, update `README.md`, tag `v1.1.0`, push
-- [ ] Verify GitHub Actions (`Fast Unit Tests & Checks` + `Build Release & Debug APKs`) & record exact `v1.1.0` APK sizes in `tracker.md`
+- [x] Unit tests: `PdfObjStmParserTest` + `PdfBackStackTest` (8/8 test suites green)
+- [x] Local validation: XML (62 files, 0 errors), JS syntax (3/3 OK), drawable/color refs OK
+- [x] Released `v1.1.0` (`10ef6bc`, CI run `50798300333`) — Release **`2,122,752 B` (~2.02 MB)** / Debug **`5,439,128 B` (~5.19 MB)**

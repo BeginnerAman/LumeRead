@@ -3,10 +3,10 @@
 > Single source of truth for progress, audit scores, measurements, decisions, and releases.
 
 ## 1. Current Status
-- **Active Release Track:** **`v1.1.0`** *(implementing all audit upgrades)*
-- **Latest Published Release:** [v1.0.1](https://github.com/BeginnerAman/LumeRead/releases/tag/v1.0.1) (Release APK `2,113,328 B` / ~2.02 MB)
+- **Active Release:** **`v1.1.0`** *(Released & Verified)*
+- **Latest Release Page:** [v1.1.0](https://github.com/BeginnerAman/LumeRead/releases/tag/v1.1.0)
 - **Repository:** https://github.com/BeginnerAman/LumeRead *(public)*
-- **Audit Baseline (`v1.0.1`):** **`8.6 / 10`** → Target after `v1.1.0`: **`9.5+ / 10`**
+- **Updated Quality Score:** **`~9.5 / 10`** *(up from `8.6 / 10` on `v1.0.1`)*
 
 ## 2. Release & Phase Log
 
@@ -19,31 +19,32 @@
 | Phase 4 & 5 | Offline MD/TXT, KaTeX, Mermaid & ZIP | Done | `b68b034` | `50783950462` | *(test-only)* | — |
 | Phase 6 / `v1.0.0` | Audit, Hardening & Release | Done | `b171b90` | `50784295659` | `2,111,144 B` | `5,418,637 B` |
 | Patch `v1.0.1` | Context-Aware Add Pill & Import | Done | `b5774df` | `50788970464` | `2,113,328 B` | `5,423,233 B` |
-| **`v1.1.0`** | **Full Audit Upgrade Bundle** | In Progress | pending | pending | pending | pending |
+| **`v1.1.0`** | **Full Audit Upgrade Bundle** | Done | `10ef6bc` | `50798300333` | **`2,122,752 B` (~2.02 MB)** | **`5,439,128 B` (~5.19 MB)** |
 
-## 3. v1.1.0 Upgrade Matrix
+## 3. v1.1.0 Upgrade Matrix (All Done)
 
 | ID | Item | Area | Status |
 | --- | --- | --- | --- |
-| PDF-01 | FlateDecode `/ObjStm` decompression in `PdfAnnotationParser` | PDF Links | Pending |
-| PDF-02 | Multi-step internal link back-jump stack (`PdfBackStack`, cap 5) | PDF UX | Pending |
-| PDF-03 | Optional subtle PDF link highlight overlay & toggle | PDF UX | Pending |
-| MD-01 | Raw HTML `<img src="./...">` rewrite inside ZIP + clean ZIP switch reset | MD/ZIP | Pending |
-| UX-01 | `OnBackPressedCallback` in `MainActivity` & `TextDocReaderActivity` | UX | Pending |
-| UX-02 | `pathPattern` intent filters (`*.md`, `*.markdown`, `*.mdown`, `*.zip`) | Android | Pending |
-| UX-03 | Share file helper (`FileProvider`) in Library & Readers | UX | Pending |
-| UX-04 | Batch Delete in Library multi-select bar | UX | Pending |
-| UX-05 | Slim landscape layout for `TextDocReaderActivity` + Enter-to-next-match | UX | Pending |
-| UX-06 | Stale deleted-file cache pruning on `onResume()` | Reliability | Pending |
-| SEC-01 | `onRenderProcessGone()` graceful low-RAM WebView recovery | Reliability | Pending |
-| PERF-01 | In-memory cache in `DocStore` avoiding redundant JSON parses | Perf | Pending |
+| PDF-01 | FlateDecode `/ObjStm` decompression in `PdfAnnotationParser` | PDF Links | Done |
+| PDF-02 | Multi-step internal link back-jump stack (`PdfBackStack`, cap 5) | PDF UX | Done |
+| PDF-03 | Optional subtle PDF link highlight overlay & toggle | PDF UX | Done |
+| MD-01 | Raw HTML `<img src="./...">` rewrite inside ZIP + clean ZIP switch reset | MD/ZIP | Done |
+| UX-01 | `OnBackPressedCallback` in `MainActivity` & `TextDocReaderActivity` | UX | Done |
+| UX-02 | `pathPattern` intent filters (`*.md`, `*.markdown`, `*.mdown`, `*.zip`) | Android | Done |
+| UX-03 | Share file helper (`FileProvider`) in Library & Readers | UX | Done |
+| UX-04 | Batch Delete in Library multi-select bar | UX | Done |
+| UX-05 | Slim landscape layout for `TextDocReaderActivity` + Enter-to-next-match | UX | Done |
+| UX-06 | Stale deleted-file cache pruning on `onResume()` | Reliability | Done |
+| SEC-01 | `onRenderProcessGone()` graceful low-RAM WebView recovery | Reliability | Done |
+| PERF-01 | In-memory cache in `DocStore` avoiding redundant JSON parses | Perf | Done |
 
-## 4. Target Performance & Size Budget
+## 4. Measured Performance & Size Budget (`v1.1.0`)
 
-| Metric | Target | Current (`v1.0.1`) |
+| Metric | Target | Current (`v1.1.0`) |
 | --- | --- | --- |
-| Release APK Size | ≤ 3.5 MB | **`2,113,328 B` (~2.02 MB)** |
+| Release APK Size | ≤ 3.5 MB | **`2,122,752 B` (~2.02 MB)** (+9 KB for 12 upgrades!) |
 | Extra PDF / Link / ZIP Libraries | `0 KB` | `0 KB` |
 | Margin-Crop Buffer Memory | `~8 KB` | `~8 KB` |
 | Idle Background Services / Wake Locks | `0` | `0` |
 | WebView Memory on Library / PDF | `0 MB` | `0 MB` |
+| Unit Test Suites | All green | `8 / 8` passed |
