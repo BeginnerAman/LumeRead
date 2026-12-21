@@ -1,16 +1,86 @@
 package com.lumeread.app
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.View
+import android.view.animation.LinearInterpolator
+import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import com.lumeread.app.data.DocScanner
+import com.lumeread.app.data.DocStore
+import com.lumeread.app.data.LibraryFilterEngine
 import com.lumeread.app.databinding.ActivityMainBinding
+import com.lumeread.app.model.CategoryChip
+import com.lumeread.app.model.DocItem
+import com.lumeread.app.model.DocType
+import com.lumeread.app.model.SortOrder
+import com.lumeread.app.model.TypeFilterChip
+import com.lumeread.app.ui.CategoryChipAdapter
+import com.lumeread.app.ui.DocListAdapter
+import com.lumeread.app.ui.GlassDialogs
+import com.lumeread.app.ui.TypeChipAdapter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
+    private lateinit var store: DocStore
+
+    private lateinit var typeAdapter: TypeChipAdapter
+    private lateinit var categoryAdapter: CategoryChipAdapter
+    private lateinit var docAdapter: DocListAdapter
+
+    private var allDocs: List<DocItem> = emptyList()
+    private var selectedType: DocType? = null
+    private var selectedCategory: String = LibraryFilterEngine.CATEGORY_ALL
+    private var searchQuery: String = ""
+    private var sortOrder: SortOrder = SortOrder.DATE_DESC
+
+    private var selectionMode = false
+    private val selectedKeys = mutableSetOf<String>()
+    private var scanJob: Job? = null
+
+    private val openDocPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val item = withContext(Dispatchers.IO) { DocScanner.fromPickedUri(this@MainActivity, uri) }
+            if (item == null) {
+                toast("Unsupported file type. Pick PDF, MD, TXT, or ZIP.")
+                return@launch
+            }
+            store.addImportedDoc(item)
+            mergeAndRender(scanned = store.getCachedScannedDocs())
+            openDocument(item)
+        }
+    }
+
+    private val legacyPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        updatePermissionBanner()
+        refreshLibrary(forceFullScan = true, userTriggered = false)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -18,18 +88,466 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        store = DocStore(this)
+        selectedCategory = store.getSelectedCategory()
+        sortOrder = store.getSortOrder()
+
+        applyInsets()
+        setupAdapters()
+        setupControls()
+
+        // Instant cached render so cold start feels zero-latency
+        mergeAndRender(scanned = store.getCachedScannedDocs())
+        updatePermissionBanner()
+
+        // Background refresh only when cache is empty or stale (> 15 min)
+        val stale = (System.currentTimeMillis() - store.getLastScanMillis()) > SCAN_STALE_MS
+        if (allDocs.isEmpty() || stale) {
+            refreshLibrary(forceFullScan = false, userTriggered = false)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updatePermissionBanner()
+        if (allDocs.isNotEmpty()) {
+            renderLibrary()
+        }
+    }
+
+    private fun applyInsets() {
         ViewCompat.setOnApplyWindowInsetsListener(binding.rootContainer) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val pad = (24 * resources.displayMetrics.density).toInt()
             view.updatePadding(
-                left = bars.left + pad,
-                top = bars.top + pad,
-                right = bars.right + pad,
-                bottom = bars.bottom + pad
+                left = bars.left,
+                top = bars.top,
+                right = bars.right,
+                bottom = bars.bottom
             )
             insets
         }
+    }
 
-        binding.versionPill.text = "v${BuildConfig.VERSION_NAME} · ${getString(R.string.phase1_status)}"
+    private fun setupAdapters() {
+        typeAdapter = TypeChipAdapter { type ->
+            selectedType = if (selectedType == type) null else type
+            renderLibrary()
+        }
+        binding.rvTypeChips.layoutManager =
+            LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
+        binding.rvTypeChips.adapter = typeAdapter
+
+        categoryAdapter = CategoryChipAdapter(
+            onSelect = { name ->
+                selectedCategory = name
+                store.setSelectedCategory(name)
+                renderLibrary()
+            },
+            onLongClick = { name ->
+                if (name != LibraryFilterEngine.CATEGORY_ALL && name != LibraryFilterEngine.CATEGORY_OTHER) {
+                    showCategoryOptions(name)
+                }
+            },
+            onAddNew = { showAddCategoryDialog() }
+        )
+        binding.rvCategories.layoutManager =
+            LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
+        binding.rvCategories.adapter = categoryAdapter
+
+        docAdapter = DocListAdapter(
+            onOpenDoc = { openDocument(it) },
+            onMoreClick = { showDocOptions(it) },
+            onEnterSelection = { item ->
+                selectionMode = true
+                selectedKeys.clear()
+                selectedKeys.add(item.key)
+                updateSelectionUI()
+            },
+            onToggleSelect = { item ->
+                if (selectedKeys.contains(item.key)) selectedKeys.remove(item.key) else selectedKeys.add(item.key)
+                if (selectedKeys.isEmpty()) selectionMode = false
+                updateSelectionUI()
+            }
+        )
+        binding.rvDocs.layoutManager = LinearLayoutManager(this)
+        binding.rvDocs.adapter = docAdapter
+    }
+
+    private fun setupControls() {
+        binding.btnRefresh.setOnClickListener {
+            refreshLibrary(forceFullScan = true, userTriggered = true)
+        }
+        binding.btnSort.setOnClickListener { showSortDialog() }
+        binding.fabAdd.setOnClickListener {
+            openDocPicker.launch(
+                arrayOf(
+                    "application/pdf",
+                    "text/markdown",
+                    "text/plain",
+                    "application/zip",
+                    "application/x-zip-compressed",
+                    "*/*"
+                )
+            )
+        }
+        binding.btnGrantPermission.setOnClickListener { requestStorageAccess() }
+
+        binding.etSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                searchQuery = s?.toString().orEmpty()
+                binding.btnClearSearch.visibility = if (searchQuery.isEmpty()) View.GONE else View.VISIBLE
+                renderLibrary()
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        binding.btnClearSearch.setOnClickListener {
+            binding.etSearch.text?.clear()
+        }
+
+        binding.btnSelCategory.setOnClickListener {
+            showAssignCategoryDialog(selectedKeys.toList())
+        }
+        binding.btnSelClose.setOnClickListener {
+            selectionMode = false
+            selectedKeys.clear()
+            updateSelectionUI()
+        }
+    }
+
+    private fun refreshLibrary(forceFullScan: Boolean, userTriggered: Boolean) {
+        if (scanJob?.isActive == true && !forceFullScan) return
+        scanJob?.cancel()
+        startRefreshSpin()
+
+        scanJob = lifecycleScope.launch {
+            val scanned = withContext(Dispatchers.IO) { DocScanner.scanDevice(this@MainActivity) }
+            store.saveCachedScannedDocs(scanned)
+            mergeAndRender(scanned)
+            stopRefreshSpin()
+            if (userTriggered) {
+                toast("Library refreshed (${allDocs.size} files)")
+            }
+        }
+    }
+
+    private fun mergeAndRender(scanned: List<DocItem>) {
+        val customTitles = store.getCustomTitles()
+        val pinned = store.getPinnedKeys()
+        val map = LinkedHashMap<String, DocItem>()
+        for (doc in store.getImportedDocs()) map[doc.key] = doc
+        for (doc in scanned) map.putIfAbsent(doc.key, doc)
+
+        allDocs = map.values.map { doc ->
+            doc.copy(
+                customTitle = customTitles[doc.key],
+                isPinned = pinned.contains(doc.key)
+            )
+        }
+        renderLibrary()
+    }
+
+    private fun renderLibrary() {
+        val assignments = store.getAssignments()
+        val progress = store.getAllProgress()
+        val categories = store.getCategories()
+
+        val validCategories = buildSet {
+            add(LibraryFilterEngine.CATEGORY_ALL)
+            add(LibraryFilterEngine.CATEGORY_OTHER)
+            addAll(categories)
+        }
+        if (selectedCategory !in validCategories) {
+            selectedCategory = LibraryFilterEngine.CATEGORY_ALL
+            store.setSelectedCategory(selectedCategory)
+        }
+
+        val typeCounts = LibraryFilterEngine.countByType(allDocs)
+        val typeChips = buildList {
+            add(TypeFilterChip(null, "All", allDocs.size, selectedType == null))
+            DocType.entries.forEach { t ->
+                add(TypeFilterChip(t, t.label, typeCounts[t] ?: 0, selectedType == t))
+            }
+        }
+        typeAdapter.submitList(typeChips)
+
+        val catCounts = LibraryFilterEngine.countByCategory(allDocs, assignments, categories, selectedType)
+        val catChips = buildList<CategoryChip> {
+            add(
+                CategoryChip.Filter(
+                    LibraryFilterEngine.CATEGORY_ALL,
+                    selectedCategory == LibraryFilterEngine.CATEGORY_ALL,
+                    catCounts[LibraryFilterEngine.CATEGORY_ALL] ?: 0
+                )
+            )
+            categories.forEach { cat ->
+                add(CategoryChip.Filter(cat, selectedCategory == cat, catCounts[cat] ?: 0))
+            }
+            val otherCount = catCounts[LibraryFilterEngine.CATEGORY_OTHER] ?: 0
+            if (otherCount > 0 || selectedCategory == LibraryFilterEngine.CATEGORY_OTHER) {
+                add(
+                    CategoryChip.Filter(
+                        LibraryFilterEngine.CATEGORY_OTHER,
+                        selectedCategory == LibraryFilterEngine.CATEGORY_OTHER,
+                        otherCount
+                    )
+                )
+            }
+            add(CategoryChip.AddNew)
+        }
+        categoryAdapter.submitList(catChips)
+
+        val rows = LibraryFilterEngine.buildRows(
+            items = allDocs,
+            assignments = assignments,
+            progressMap = progress,
+            selectedType = selectedType,
+            selectedCategory = selectedCategory,
+            query = searchQuery,
+            sortOrder = sortOrder
+        )
+        docAdapter.submitList(rows)
+
+        val hasItems = rows.isNotEmpty()
+        binding.emptyState.visibility = if (hasItems) View.GONE else View.VISIBLE
+        binding.tvSubtitle.text = "${allDocs.size} files • ${sortOrder.label}"
+    }
+
+    private fun updateSelectionUI() {
+        binding.selectionBar.visibility = if (selectionMode) View.VISIBLE else View.GONE
+        binding.tvSelectionCount.text = "${selectedKeys.size} selected"
+        docAdapter.updateSelection(selectionMode, selectedKeys.toSet())
+    }
+
+    private fun showSortDialog() {
+        GlassDialogs.list(
+            context = this,
+            title = "Sort Documents",
+            options = SortOrder.entries.map { order ->
+                GlassDialogs.Option(
+                    label = order.label,
+                    isSelected = order == sortOrder
+                ) {
+                    sortOrder = order
+                    store.setSortOrder(order)
+                    renderLibrary()
+                }
+            }
+        )
+    }
+
+    private fun showAddCategoryDialog() {
+        GlassDialogs.input(
+            context = this,
+            title = "New Category",
+            hint = "e.g., Projects, Exam, Receipts",
+            saveText = "Create"
+        ) { name ->
+            if (store.addCategory(name)) {
+                selectedCategory = name
+                store.setSelectedCategory(name)
+                renderLibrary()
+                toast("Category \"$name\" created")
+            } else {
+                toast("Category name already exists or is invalid")
+            }
+        }
+    }
+
+    private fun showCategoryOptions(categoryName: String) {
+        GlassDialogs.list(
+            context = this,
+            title = categoryName,
+            options = listOf(
+                GlassDialogs.Option("Add documents to $categoryName") {
+                    val assignments = store.getAssignments()
+                    val preselected = assignments.filter { it.value.equals(categoryName, true) }.keys
+                    GlassDialogs.multiPick(
+                        context = this,
+                        title = "Add to $categoryName",
+                        docs = allDocs,
+                        preselectedKeys = preselected,
+                        doneText = "Save"
+                    ) { picked ->
+                        val removed = preselected - picked
+                        store.setCategoryBatch(removed, null)
+                        store.setCategoryBatch(picked, categoryName)
+                        renderLibrary()
+                    }
+                },
+                GlassDialogs.Option("Rename category") {
+                    GlassDialogs.input(
+                        context = this,
+                        title = "Rename Category",
+                        hint = "Category name",
+                        initialText = categoryName
+                    ) { newName ->
+                        if (store.renameCategory(categoryName, newName)) {
+                            if (selectedCategory == categoryName) {
+                                selectedCategory = newName
+                                store.setSelectedCategory(newName)
+                            }
+                            renderLibrary()
+                        } else {
+                            toast("Could not rename category")
+                        }
+                    }
+                },
+                GlassDialogs.Option("Delete category", isDestructive = true) {
+                    GlassDialogs.confirm(
+                        context = this,
+                        title = "Delete \"$categoryName\"?",
+                        message = "Documents stay safe on your device — only the category label is removed.",
+                        confirmText = "Delete",
+                        isDestructive = true
+                    ) {
+                        store.deleteCategory(categoryName)
+                        if (selectedCategory == categoryName) {
+                            selectedCategory = LibraryFilterEngine.CATEGORY_ALL
+                            store.setSelectedCategory(selectedCategory)
+                        }
+                        renderLibrary()
+                    }
+                }
+            )
+        )
+    }
+
+    private fun showDocOptions(item: DocItem) {
+        val pinLabel = if (item.isPinned) "Unpin" else "Pin to top"
+        GlassDialogs.list(
+            context = this,
+            title = item.displayName,
+            options = listOf(
+                GlassDialogs.Option("Open") { openDocument(item) },
+                GlassDialogs.Option(pinLabel) {
+                    store.togglePinned(item.key)
+                    mergeAndRender(store.getCachedScannedDocs())
+                },
+                GlassDialogs.Option("Move to category") { showAssignCategoryDialog(listOf(item.key)) },
+                GlassDialogs.Option("Rename label") {
+                    GlassDialogs.input(
+                        context = this,
+                        title = "Rename Label",
+                        hint = "Display name",
+                        initialText = item.displayName
+                    ) { newName ->
+                        store.setCustomTitle(item.key, newName)
+                        mergeAndRender(store.getCachedScannedDocs())
+                    }
+                },
+                GlassDialogs.Option("Delete", isDestructive = true) {
+                    GlassDialogs.confirm(
+                        context = this,
+                        title = "Delete \"${item.displayName}\"?",
+                        message = "This removes the file from your device/library.",
+                        confirmText = "Delete",
+                        isDestructive = true
+                    ) {
+                        lifecycleScope.launch {
+                            val ok = withContext(Dispatchers.IO) { DocScanner.deleteDocument(this@MainActivity, item) }
+                            if (ok) {
+                                store.removeDocMetadata(item.key)
+                                val updated = store.getCachedScannedDocs().filterNot { it.key == item.key }
+                                store.saveCachedScannedDocs(updated)
+                                mergeAndRender(updated)
+                                toast("Deleted")
+                            } else {
+                                toast("Could not delete file")
+                            }
+                        }
+                    }
+                }
+            )
+        )
+    }
+
+    private fun showAssignCategoryDialog(keys: List<String>) {
+        if (keys.isEmpty()) return
+        val cats = store.getCategories()
+        val options = buildList {
+            add(GlassDialogs.Option("None (Uncategorized)") {
+                store.setCategoryBatch(keys, null)
+                finishSelection()
+            })
+            cats.forEach { cat ->
+                add(GlassDialogs.Option(cat) {
+                    store.setCategoryBatch(keys, cat)
+                    finishSelection()
+                })
+            }
+            add(GlassDialogs.Option("+ New Category") {
+                showAddCategoryDialog()
+            })
+        }
+        GlassDialogs.list(this, "Move to Category", options)
+    }
+
+    private fun finishSelection() {
+        selectionMode = false
+        selectedKeys.clear()
+        updateSelectionUI()
+        renderLibrary()
+    }
+
+    private fun openDocument(item: DocItem) {
+        // Phase 3 wires PdfReaderActivity; Phase 4 wires TextDocReaderActivity.
+        toast("Opening ${item.type.label}: ${item.displayName} (reader wired in Phase 3/4)")
+    }
+
+    private fun hasStorageAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun updatePermissionBanner() {
+        binding.permissionBanner.visibility = if (hasStorageAccess()) View.GONE else View.VISIBLE
+    }
+
+    private fun requestStorageAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            runCatching { startActivity(intent) }.onFailure {
+                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
+        } else {
+            legacyPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            )
+        }
+    }
+
+    private fun startRefreshSpin() {
+        binding.btnRefresh.animate().cancel()
+        binding.btnRefresh.rotation = 0f
+        binding.btnRefresh.animate()
+            .rotationBy(720f)
+            .setDuration(900L)
+            .setInterpolator(LinearInterpolator())
+            .start()
+    }
+
+    private fun stopRefreshSpin() {
+        binding.btnRefresh.animate().cancel()
+        binding.btnRefresh.rotation = 0f
+    }
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        private const val SCAN_STALE_MS = 15L * 60 * 1000
     }
 }
