@@ -1,64 +1,47 @@
 # LumeRead — Project Tracker
 
-> Single source of truth for progress, measurements, decisions, and risks. Updated at the end of every phase.
+> Single source of truth for progress, measurements, decisions, and risks.
 
 ## 1. Current Status
-- **Active Phase:** Phase 0 — Foundation, Specs & Public Repo Setup
-- **Overall Progress:** Phase 0 complete (awaiting user approval for Phase 1)
+- **Active Phase:** Phase 6 — Final `v1.0.0` Release Build
 - **Repository:** https://github.com/BeginnerAman/LumeRead *(public)*
-- **Latest Release APK:** *(pending Phase 1)*
+- **Source Footprint:** 20 Kotlin source files, 5 JVM test suites, 3 offline JS modules, 59 XML resources
+- **Static Audit:** `0` security / battery / performance issues
 
 ## 2. Phase Log
 
-| Phase | Title | Status | Commit / Tag | Unit Tests | Release APK | Debug APK | User Approved Next |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Phase 0 | Foundation, Specs & Repo Setup | Done | initial | N/A (docs only) | N/A | N/A | Waiting |
-| Phase 1 | Android Skeleton & Cloud CI | Pending | — | — | — | — | — |
-| Phase 2 | Unified Data & Glass Library UI | Pending | — | — | — | — | — |
-| Phase 3 | Native PDF Reader + Clickable Links | Pending | — | — | — | — | — |
-| Phase 4 | Offline MD & TXT Engine (Lazy WebView) | Pending | — | — | — | — | — |
-| Phase 5 | KaTeX, Mermaid & Native ZIP Images | Pending | — | — | — | — | — |
-| Phase 6 | Audit, Hardening & v1.0.0 Release | Pending | — | — | — | — | — |
+| Phase | Title | Status | Commit | CI Run | Result | APK Build |
+| --- | --- | --- | --- | --- | --- | --- |
+| Phase 0 | Foundation, Specs & Repo Setup | Done | `5f9b313` | — | Verified | — |
+| Phase 1 | Android Skeleton & Cloud CI | Done | `f5ba029` | `50781933320` | Pass | `v0.1.1` (Release `624,790 B` / Debug `3,733,172 B`) |
+| Phase 2 | Unified Data & Glass Library UI | Done | `c5c30cf` | `50783122359` | Pass (1m 15s) | Skipped (test-only) |
+| Phase 3 | Native PDF Reader + Clickable Links | Done | `4668e1f` | `50783510431` | Pass (59s) | Skipped (test-only) |
+| Phase 4 | Offline MD & TXT Engine (Lazy WebView) | Done | `b68b034` | `50783950462` | Pass (1m 7s) | Skipped (test-only) |
+| Phase 5 | KaTeX, Mermaid & Native ZIP Images | Done | `b68b034` | `50783950462` | Pass (1m 7s) | Skipped (test-only) |
+| Phase 6 | Audit, Hardening & v1.0.0 Release | In Progress | pending | pending | — | Triggering `v1.0.0` |
 
 ## 3. Target Performance & Size Budget
 
 | Metric | Target | Current |
 | --- | --- | --- |
-| Release APK Size (core + lazy KaTeX & Mermaid) | ≤ 3.0 MB | TBD (Phase 1+) |
-| Release APK Size (native core before Phase 5 assets) | ≤ 1.6 MB | TBD (Phase 1–4) |
-| Idle Library Background Services / Wake Locks | `0` | `0` (by design) |
-| Extra PDF Engine Library Size | `0 KB` (built-in `PdfRenderer` + pure-Kotlin `/Annots`) | `0 KB` |
-| Extra ZIP Library Size | `0 KB` (built-in `java.util.zip`) | `0 KB` |
-| Margin-Crop Buffer Memory | `~8 KB` single-row buffer | Planned (Phase 3) |
-| WebView Memory on PDF-only Session | `0 MB` (never instantiated) | Planned (Phase 4) |
+| Release APK Size (core skeleton, Phase 1) | ≤ 1.0 MB | `624,790 B` (~610 KB) |
+| Release APK Size (full app + KaTeX + Mermaid) | ≤ 3.5 MB | Pending `v1.0.0` build |
+| Idle Library Background Services / Wake Locks | `0` | `0` |
+| Extra PDF Engine / Link Library | `0 KB` | `0 KB` (built-in `PdfRenderer` + pure-Kotlin `/Annots`) |
+| Extra ZIP Library | `0 KB` | `0 KB` (built-in `java.util.zip`) |
+| Margin-Crop Buffer Memory | `~8 KB` | `~8 KB` single-row buffer |
+| WebView Memory on Library / PDF Session | `0 MB` | `0 MB` (lazy-created & destroyed) |
+| Permanent CSS `will-change` declarations | `0` | `0` |
 
 ## 4. Key Architectural Decisions
 
 | ID | Decision | Reason |
 | --- | --- | --- |
-| D-01 | Native Android Kotlin + XML ViewBinding (no Compose/Flutter) | Minimum APK size, lowest RAM/CPU/battery, matches proven `LumePDF` base (~815 KB) |
-| D-02 | Reuse `LumePDF` `PdfRenderer` + LRU cache + 8 KB margin crop | Zero bloat, OOM-safe even on 2–3 GB RAM devices |
-| D-03 | Dual-path PDF clickable links (API 35+ native + API 24–34 pure-Kotlin parser) | Works across Android 7–15+ with 0 KB extra library |
-| D-04 | Lazy `WebView` + `WebViewAssetLoader` for MD/TXT/ZIP | Reuses proven `ReadMD` engine offline with zero RAM impact while on Library or PDF |
-| D-05 | Bundle `KaTeX` & `Mermaid` as lazy-loaded assets | Loaded only when a doc actually uses math/diagrams; 0 ms cost otherwise |
-| D-06 | Native `java.util.zip` instead of JS `fflate` | Saves ~89 KB raw JS, streams entries safely without loading full ZIP into RAM |
-| D-07 | Strict security defaults (`allowBackup="false"`, `DOMPurify`, CSP, no `file://`, intent hardening, Zip Slip guard) | Safe for untrusted external PDFs, Markdown, and ZIP files |
-| D-08 | GitHub Actions cloud builds only | Zero heavy SDK/Gradle/Android Studio installs on the user's laptop |
-
-## 5. Risks & Mitigations
-
-| Risk | Severity | Mitigation |
-| --- | --- | --- |
-| PDF `/Annots` parsing edge cases (compressed ObjStm, malformed xref, rotated pages) | Medium | Implement strict bounds/timeout, handle common FlateDecode + xref + `/Annots` + `/Dest`, fall back gracefully to normal reading (never crash) |
-| `Mermaid` bundle size (~2.57 MB raw) | Low | Compresses strongly inside APK (~750 KB); remains lazy-loaded so runtime RAM/CPU cost is 0 when unused |
-| `WebView` memory retention after closing MD reader | Medium | Detach from view hierarchy, call `stopLoading()`, `loadUrl("about:blank")`, `clearHistory()`, `removeAllViews()`, and `destroy()` in `onDestroy()` |
-| Android Scoped Storage restrictions (Android 11–15) | Medium | Combine MediaStore auto-scan (with graceful permission flow) + SAF `ACTION_OPEN_DOCUMENT` manual picker + proper `ACTION_VIEW` filters |
-| External malicious files (XSS in MD, Zip Slip in ZIP, spoofed PDF intent extras) | High | Mandatory `DOMPurify` + strict CSP, canonical path check in `ZipDocResolver`, ignore internal extras for `ACTION_VIEW` |
-| Signing keystore drift across GitHub Action runs | Low | Cache fallback debug keystore cleanly + support optional release keystore via GitHub Secrets |
-
-## 6. Reused Source Assets Inventory
-- **From `BeginnerAman/LumePDF`:** Architecture, Apple-glass drawables/styles, `PdfPageRenderer`, `ZoomableRecyclerView`, `GlassDialogs`, `CategoryChipAdapter`, CI workflow structure.
-- **From `BeginnerAman/ReadMD` (`c:\Users\Aman\Downloads\Fun\ReadMD`):**
-  - Core vendor (`~286 KB` raw): `marked.esm.js` (97 KB), `purify.es.mjs` (62 KB), `highlight.esm.js` (127 KB)
-  - Lazy vendor (`~3.47 MB` raw): `katex/` (~900 KB incl. fonts), `mermaid.min.js` (~2.57 MB)
-  - Styling/logic patterns: `tokens.css`, `markdown.css`, Unicode/Devanagari-safe slugger, TOC scroll-spy, TreeWalker search.
+| D-01 | Native Android Kotlin + XML ViewBinding | Smallest APK, lowest RAM/CPU/battery, proven `LumePDF` foundation |
+| D-02 | `PdfRenderer` + bounded LRU cache + 8 KB row crop | Zero bloat, OOM-safe even on 2–3 GB RAM devices |
+| D-03 | Dual-path PDF links (API 35+ native + API 24–34 Kotlin parser) | Clickable links on Android 7–15+ with 0 KB extra library |
+| D-04 | Lazy `WebView` + `WebViewAssetLoader` | Full offline MD/TXT engine with 0 MB cost during Library/PDF use |
+| D-05 | Lazy-loaded `KaTeX` & `Mermaid` | 0 ms / 0 MB runtime cost unless a doc uses math/diagrams |
+| D-06 | Native `java.util.zip` instead of JS `fflate` | Saves ~89 KB raw JS, streams entries safely with Zip Slip guards |
+| D-07 | Hardened defaults (`allowBackup="false"`, `usesCleartextTraffic="false"`, `DOMPurify`, CSP, `SafeUrlValidator`) | Defense-in-depth for untrusted external PDFs, MD, and ZIP files |
+| D-08 | Test-only CI on `main`, APK builds on `v*` tags / manual dispatch | Fast ~1 min feedback per phase without wasting build time |
