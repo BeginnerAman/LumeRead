@@ -29,6 +29,7 @@ import com.lumeread.app.databinding.ActivityMainBinding
 import com.lumeread.app.model.CategoryChip
 import com.lumeread.app.model.DocItem
 import com.lumeread.app.model.DocType
+import com.lumeread.app.model.LibraryActionPolicy
 import com.lumeread.app.model.SortOrder
 import com.lumeread.app.model.TypeFilterChip
 import com.lumeread.app.ui.CategoryChipAdapter
@@ -58,10 +59,13 @@ class MainActivity : AppCompatActivity() {
     private var selectionMode = false
     private val selectedKeys = mutableSetOf<String>()
     private var scanJob: Job? = null
+    private var pendingImportCategory: String? = null
 
     private val openDocPicker = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
+        val assignCategory = pendingImportCategory
+        pendingImportCategory = null
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch {
             val item = withContext(Dispatchers.IO) { DocScanner.fromPickedUri(this@MainActivity, uri) }
@@ -70,6 +74,10 @@ class MainActivity : AppCompatActivity() {
                 return@launch
             }
             store.addImportedDoc(item)
+            if (!assignCategory.isNullOrBlank()) {
+                store.setCategory(item.key, assignCategory)
+                toast("Added to $assignCategory")
+            }
             mergeAndRender(scanned = store.getCachedScannedDocs())
             openDocument(item)
         }
@@ -89,6 +97,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         store = DocStore(this)
+        pendingImportCategory = savedInstanceState?.getString(STATE_PENDING_IMPORT_CAT)
         selectedCategory = store.getSelectedCategory()
         sortOrder = store.getSortOrder()
 
@@ -105,6 +114,11 @@ class MainActivity : AppCompatActivity() {
         if (allDocs.isEmpty() || stale) {
             refreshLibrary(forceFullScan = false, userTriggered = false)
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_PENDING_IMPORT_CAT, pendingImportCategory)
     }
 
     override fun onResume() {
@@ -178,18 +192,8 @@ class MainActivity : AppCompatActivity() {
             refreshLibrary(forceFullScan = true, userTriggered = true)
         }
         binding.btnSort.setOnClickListener { showSortDialog() }
-        binding.fabAdd.setOnClickListener {
-            openDocPicker.launch(
-                arrayOf(
-                    "application/pdf",
-                    "text/markdown",
-                    "text/plain",
-                    "application/zip",
-                    "application/x-zip-compressed",
-                    "*/*"
-                )
-            )
-        }
+        binding.fabAdd.setOnClickListener { handlePrimaryAddClick() }
+        binding.btnEmptyAction.setOnClickListener { handlePrimaryAddClick() }
         binding.btnGrantPermission.setOnClickListener { requestStorageAccess() }
 
         binding.etSearch.addTextChangedListener(object : TextWatcher {
@@ -309,14 +313,78 @@ class MainActivity : AppCompatActivity() {
         docAdapter.submitList(rows)
 
         val hasItems = rows.isNotEmpty()
-        binding.emptyState.visibility = if (hasItems) View.GONE else View.VISIBLE
+        updateEmptyState(isEmpty = !hasItems)
+        updateFloatingControls()
         binding.tvSubtitle.text = "${allDocs.size} files • ${sortOrder.label}"
+    }
+
+    private fun updateEmptyState(isEmpty: Boolean) {
+        if (!isEmpty) {
+            binding.emptyState.visibility = View.GONE
+            return
+        }
+        val spec = LibraryActionPolicy.resolveEmptyState(selectedCategory, selectedType, searchQuery)
+        binding.emptyState.visibility = View.VISIBLE
+        binding.tvEmptyTitle.text = spec.title
+        binding.tvEmptySub.text = spec.subtitle
+        if (spec.actionLabel != null) {
+            binding.btnEmptyAction.visibility = View.VISIBLE
+            binding.btnEmptyAction.text = spec.actionLabel
+        } else {
+            binding.btnEmptyAction.visibility = View.GONE
+        }
+    }
+
+    private fun updateFloatingControls() {
+        if (selectionMode) {
+            binding.fabAdd.visibility = View.GONE
+        } else {
+            binding.fabAdd.visibility = View.VISIBLE
+            binding.tvFabLabel.text = LibraryActionPolicy.resolveAddLabel(selectedCategory, selectedType)
+        }
+    }
+
+    private fun handlePrimaryAddClick() {
+        if (LibraryActionPolicy.isSpecificCategory(selectedCategory)) {
+            if (allDocs.isEmpty()) {
+                launchFilePicker(assignToCategory = selectedCategory)
+            } else {
+                openCategoryMultiPick(selectedCategory)
+            }
+        } else {
+            launchFilePicker(assignToCategory = null)
+        }
+    }
+
+    private fun launchFilePicker(assignToCategory: String?) {
+        pendingImportCategory = assignToCategory
+        openDocPicker.launch(LibraryActionPolicy.resolvePickerMimeTypes(selectedType))
+    }
+
+    private fun openCategoryMultiPick(categoryName: String) {
+        val assignments = store.getAssignments()
+        val preselected = assignments.filter { it.value.equals(categoryName, true) }.keys
+        GlassDialogs.multiPick(
+            context = this,
+            title = "Add to $categoryName",
+            docs = allDocs,
+            preselectedKeys = preselected,
+            doneText = "Save",
+            secondaryActionText = "Import",
+            onSecondaryAction = { launchFilePicker(assignToCategory = categoryName) }
+        ) { picked ->
+            val removed = preselected - picked
+            store.setCategoryBatch(removed, null)
+            store.setCategoryBatch(picked, categoryName)
+            renderLibrary()
+        }
     }
 
     private fun updateSelectionUI() {
         binding.selectionBar.visibility = if (selectionMode) View.VISIBLE else View.GONE
         binding.tvSelectionCount.text = "${selectedKeys.size} selected"
         docAdapter.updateSelection(selectionMode, selectedKeys.toSet())
+        updateFloatingControls()
     }
 
     private fun showSortDialog() {
@@ -360,20 +428,7 @@ class MainActivity : AppCompatActivity() {
             title = categoryName,
             options = listOf(
                 GlassDialogs.Option("Add documents to $categoryName") {
-                    val assignments = store.getAssignments()
-                    val preselected = assignments.filter { it.value.equals(categoryName, true) }.keys
-                    GlassDialogs.multiPick(
-                        context = this,
-                        title = "Add to $categoryName",
-                        docs = allDocs,
-                        preselectedKeys = preselected,
-                        doneText = "Save"
-                    ) { picked ->
-                        val removed = preselected - picked
-                        store.setCategoryBatch(removed, null)
-                        store.setCategoryBatch(picked, categoryName)
-                        renderLibrary()
-                    }
+                    openCategoryMultiPick(categoryName)
                 },
                 GlassDialogs.Option("Rename category") {
                     GlassDialogs.input(
@@ -565,5 +620,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val SCAN_STALE_MS = 15L * 60 * 1000
+        private const val STATE_PENDING_IMPORT_CAT = "state_pending_import_cat"
     }
 }

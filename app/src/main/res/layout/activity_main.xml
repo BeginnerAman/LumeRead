@@ -245,24 +245,57 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
                     android:gravity="center"
-                    android:text="Tap + to open a PDF, Markdown, Text, or ZIP file."
+                    android:text="Tap + Add File to open a PDF, Markdown, Text, or ZIP file."
                     android:textColor="@color/text_secondary"
                     android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/btnEmptyAction"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginTop="16dp"
+                    android:background="@drawable/bg_glass_chip_active"
+                    android:gravity="center"
+                    android:paddingHorizontal="18dp"
+                    android:text="+ Add File"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
             </LinearLayout>
         </FrameLayout>
     </LinearLayout>
 
-    <!-- Floating Glass Add Button -->
-    <ImageButton
+    <!-- Floating Glass Add Pill (context-aware: Add File / Add to <Category>) -->
+    <LinearLayout
         android:id="@+id/fabAdd"
-        android:layout_width="58dp"
-        android:layout_height="58dp"
+        android:layout_width="wrap_content"
+        android:layout_height="50dp"
         android:layout_gravity="bottom|end"
-        android:layout_marginEnd="20dp"
-        android:layout_marginBottom="24dp"
+        android:layout_marginEnd="18dp"
+        android:layout_marginBottom="22dp"
         android:background="@drawable/bg_glass_fab"
-        android:contentDescription="Add document"
+        android:clickable="true"
         android:elevation="6dp"
-        android:padding="16dp"
-        android:src="@drawable/ic_add" />
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="18dp">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_add" />
+
+        <TextView
+            android:id="@+id/tvFabLabel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:singleLine="true"
+            android:text="Add File"
+            android:textColor="#FFFFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 </FrameLayout>

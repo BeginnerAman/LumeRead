@@ -145,7 +145,9 @@ object GlassDialogs {
         title: String,
         docs: List<DocItem>,
         preselectedKeys: Set<String> = emptySet(),
-        doneText: String = "Add",
+        doneText: String = "Save",
+        secondaryActionText: String? = null,
+        onSecondaryAction: (() -> Unit)? = null,
         onDone: (Set<String>) -> Unit
     ) {
         val binding = DialogGlassMultiPickBinding.inflate(LayoutInflater.from(context))
@@ -155,6 +157,17 @@ object GlassDialogs {
 
         binding.tvTitle.text = title
         binding.btnDone.text = doneText
+
+        if (!secondaryActionText.isNullOrBlank() && onSecondaryAction != null) {
+            binding.btnSecondary.visibility = android.view.View.VISIBLE
+            binding.btnSecondary.text = secondaryActionText
+            binding.btnSecondary.setOnClickListener {
+                dialog.dismiss()
+                onSecondaryAction()
+            }
+        } else {
+            binding.btnSecondary.visibility = android.view.View.GONE
+        }
 
         val selected = preselectedKeys.toMutableSet()
         val adapter = PickAdapter(selected)

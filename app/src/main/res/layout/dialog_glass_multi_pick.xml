@@ -26,8 +26,26 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
-        android:gravity="end"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/btnSecondary"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_category_tag"
+            android:gravity="center"
+            android:paddingHorizontal="14dp"
+            android:text="Import"
+            android:textColor="@color/accent_blue"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
 
         <TextView
             android:id="@+id/btnCancel"
@@ -35,7 +53,7 @@
             android:layout_height="40dp"
             android:background="@drawable/bg_glass_pill"
             android:gravity="center"
-            android:paddingHorizontal="18dp"
+            android:paddingHorizontal="16dp"
             android:text="Cancel"
             android:textColor="@color/text_primary"
             android:textSize="14sp"
@@ -45,11 +63,11 @@
             android:id="@+id/btnDone"
             android:layout_width="wrap_content"
             android:layout_height="40dp"
-            android:layout_marginStart="10dp"
+            android:layout_marginStart="8dp"
             android:background="@drawable/bg_glass_chip_active"
             android:gravity="center"
             android:paddingHorizontal="18dp"
-            android:text="Add"
+            android:text="Save"
             android:textColor="#FFFFFFFF"
             android:textSize="14sp"
             android:textStyle="bold" />
