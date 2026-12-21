@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LumeRead</string>
+    <string name="app_tagline">PDF · Markdown · Text · ZIP</string>
+    <string name="phase1_status">Phase 1 skeleton active · Cloud CI verified</string>
+    <string name="phase1_note">Unified glass library, native PDF reader with clickable links, and offline Markdown/Text engine arrive in Phases 2–5.</string>
+</resources>
