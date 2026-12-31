@@ -39,6 +39,10 @@ import com.lumeread.app.ui.CategoryChipAdapter
 import com.lumeread.app.ui.DocListAdapter
 import com.lumeread.app.ui.GlassDialogs
 import com.lumeread.app.ui.TypeChipAdapter
+import com.lumeread.app.ui.UpdateDialog
+import com.lumeread.app.update.GitHubUpdater
+import com.lumeread.app.update.RemoteVersionInfo
+import com.lumeread.app.update.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -49,6 +53,11 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var store: DocStore
+    private lateinit var updater: GitHubUpdater
+
+    private var availableUpdate: RemoteVersionInfo? = null
+    private var promptedUpdateCode: Int = -1
+    private var updateCheckJob: Job? = null
 
     private lateinit var typeAdapter: TypeChipAdapter
     private lateinit var categoryAdapter: CategoryChipAdapter
@@ -103,7 +112,9 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         store = DocStore(this)
+        updater = GitHubUpdater(this, store)
         pendingImportCategory = savedInstanceState?.getString(STATE_PENDING_IMPORT_CAT)
+        promptedUpdateCode = savedInstanceState?.getInt(STATE_PROMPTED_UPDATE_CODE, -1) ?: -1
         selectedCategory = store.getSelectedCategory()
         sortOrder = store.getSortOrder()
 
@@ -111,6 +122,9 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
         setupAdapters()
         setupControls()
+
+        // Show cached update pill immediately if a newer version was already discovered
+        updater.getCachedUpdate()?.let { applyAvailableUpdate(it, autoPopup = false) }
 
         // Instant cached render so cold start feels zero-latency
         mergeAndRender(scanned = store.getCachedScannedDocs())
@@ -126,12 +140,14 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_PENDING_IMPORT_CAT, pendingImportCategory)
+        outState.putInt(STATE_PROMPTED_UPDATE_CODE, promptedUpdateCode)
     }
 
     override fun onResume() {
         super.onResume()
         updatePermissionBanner()
         pruneMissingLocalDocs()
+        checkForAppUpdate(force = false)
     }
 
     private fun setupBackNavigation() {
@@ -231,6 +247,9 @@ class MainActivity : AppCompatActivity() {
             refreshLibrary(forceFullScan = true, userTriggered = true)
         }
         binding.btnSort.setOnClickListener { showSortDialog() }
+        binding.tvUpdatePill.setOnClickListener {
+            availableUpdate?.let { UpdateDialog.show(this, lifecycleScope, updater, it) }
+        }
         binding.fabAdd.setOnClickListener { handlePrimaryAddClick() }
         binding.btnEmptyAction.setOnClickListener { handlePrimaryAddClick() }
         binding.btnGrantPermission.setOnClickListener { requestStorageAccess() }
@@ -439,20 +458,73 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSortDialog() {
+        val sortOptions = SortOrder.entries.map { order ->
+            GlassDialogs.Option(
+                label = order.label,
+                isSelected = order == sortOrder
+            ) {
+                sortOrder = order
+                store.setSortOrder(order)
+                renderLibrary()
+            }
+        }
+        val updateOptionLabel = availableUpdate?.let {
+            "Update available (v${it.versionName})"
+        } ?: "Check for updates (v${BuildConfig.VERSION_NAME})"
+        val options = sortOptions + GlassDialogs.Option(
+            label = updateOptionLabel,
+            isSelected = availableUpdate != null
+        ) {
+            val existing = availableUpdate
+            if (existing != null) {
+                UpdateDialog.show(this, lifecycleScope, updater, existing)
+            } else {
+                checkForAppUpdate(force = true)
+            }
+        }
         GlassDialogs.list(
             context = this,
-            title = "Sort Documents",
-            options = SortOrder.entries.map { order ->
-                GlassDialogs.Option(
-                    label = order.label,
-                    isSelected = order == sortOrder
-                ) {
-                    sortOrder = order
-                    store.setSortOrder(order)
-                    renderLibrary()
-                }
-            }
+            title = "Sort & App",
+            options = options
         )
+    }
+
+    private fun checkForAppUpdate(force: Boolean) {
+        if (updateCheckJob?.isActive == true && !force) return
+        updateCheckJob?.cancel()
+        if (force) toast("Checking for updates…")
+        updateCheckJob = lifecycleScope.launch {
+            when (val res = updater.checkForUpdate(force = force)) {
+                is UpdateCheckResult.Available -> {
+                    applyAvailableUpdate(res.info, autoPopup = !force)
+                    if (force) {
+                        UpdateDialog.show(this@MainActivity, lifecycleScope, updater, res.info)
+                    }
+                }
+                UpdateCheckResult.UpToDate -> {
+                    availableUpdate = null
+                    binding.tvUpdatePill.visibility = View.GONE
+                    if (force) toast("LumeRead is up to date (v${BuildConfig.VERSION_NAME})")
+                }
+                UpdateCheckResult.Offline -> {
+                    if (force) toast("No internet connection")
+                }
+                is UpdateCheckResult.Error -> {
+                    if (force) toast(res.message)
+                }
+                UpdateCheckResult.SkippedCooldown -> Unit
+            }
+        }
+    }
+
+    private fun applyAvailableUpdate(info: RemoteVersionInfo, autoPopup: Boolean) {
+        availableUpdate = info
+        binding.tvUpdatePill.text = "Update v${info.versionName}"
+        binding.tvUpdatePill.visibility = View.VISIBLE
+        if (autoPopup && promptedUpdateCode != info.versionCode && !isFinishing && !isDestroyed) {
+            promptedUpdateCode = info.versionCode
+            UpdateDialog.show(this, lifecycleScope, updater, info)
+        }
     }
 
     private fun showAddCategoryDialog() {
@@ -707,11 +779,13 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         searchDebounceJob?.cancel()
         scanJob?.cancel()
+        updateCheckJob?.cancel()
         super.onDestroy()
     }
 
     companion object {
         private const val SCAN_STALE_MS = 15L * 60 * 1000
         private const val STATE_PENDING_IMPORT_CAT = "state_pending_import_cat"
+        private const val STATE_PROMPTED_UPDATE_CODE = "state_prompted_update_code"
     }
 }

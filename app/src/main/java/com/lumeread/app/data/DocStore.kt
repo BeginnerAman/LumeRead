@@ -366,6 +366,17 @@ class DocStore(context: Context) {
     fun isKeepScreenOn(): Boolean = prefs.getBoolean(KEY_KEEP_SCREEN_ON, false)
     fun setKeepScreenOn(enabled: Boolean) = prefs.edit().putBoolean(KEY_KEEP_SCREEN_ON, enabled).apply()
 
+    // --- In-App Update Cache ---
+
+    fun getCachedUpdateJson(): String? = prefs.getString(KEY_UPDATE_JSON, null)
+    fun setCachedUpdateJson(json: String?) {
+        if (json.isNullOrBlank()) prefs.edit().remove(KEY_UPDATE_JSON).apply()
+        else prefs.edit().putString(KEY_UPDATE_JSON, json).apply()
+    }
+
+    fun getLastUpdateCheckMs(): Long = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+    fun setLastUpdateCheckMs(ms: Long) = prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, ms).apply()
+
     // --- JSON helpers ---
 
     private fun readStringMap(key: String): Map<String, String> {
@@ -463,6 +474,8 @@ class DocStore(context: Context) {
         private const val KEY_PDF_CROP = "pdf_crop"
         private const val KEY_PDF_HIGHLIGHT_LINKS = "pdf_highlight_links"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
+        private const val KEY_UPDATE_JSON = "update_cached_json"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "update_last_check_ms"
 
         private val DEFAULT_CATEGORIES = listOf("Study", "Work", "Notes", "Books")
     }

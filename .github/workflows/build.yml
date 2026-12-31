@@ -79,11 +79,14 @@ jobs:
           KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            echo "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > release.keystore
+            test -s release.keystore
             echo "RELEASE_STORE_FILE=$GITHUB_WORKSPACE/release.keystore" >> "$GITHUB_ENV"
             echo "RELEASE_STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
             echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
             echo "RELEASE_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "::warning::RELEASE_KEYSTORE_BASE64 secret not set; falling back to cached debug keystore."
           fi
 
       - name: Set up Gradle
@@ -94,19 +97,25 @@ jobs:
       - name: Build Release & Debug APKs
         run: gradle assembleRelease assembleDebug --no-daemon
 
-      - name: Prepare APK outputs and sizes
+      - name: Prepare APK outputs, sizes, and SHA-256
+        id: apk_meta
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/LumeRead-release.apk
           cp app/build/outputs/apk/debug/app-debug.apk dist/LumeRead-debug.apk
+          (cd dist && sha256sum LumeRead-release.apk LumeRead-debug.apk > SHA256SUMS.txt)
+          REL_SHA=$(sha256sum dist/LumeRead-release.apk | awk '{print $1}')
+          echo "release_sha256=$REL_SHA" >> "$GITHUB_OUTPUT"
           ls -lh dist/
+          cat dist/SHA256SUMS.txt
           echo "### Build Artifact Sizes" >> "$GITHUB_STEP_SUMMARY"
-          echo "| File | Size (bytes) | Size (human) |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| --- | --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| File | Size (bytes) | Size (human) | SHA-256 |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- | --- | --- |" >> "$GITHUB_STEP_SUMMARY"
           for f in dist/*.apk; do
             BYTES=$(stat -c%s "$f")
             HUMAN=$(du -h "$f" | cut -f1)
-            echo "| $(basename "$f") | $BYTES | $HUMAN |" >> "$GITHUB_STEP_SUMMARY"
+            SUM=$(sha256sum "$f" | awk '{print $1}')
+            echo "| $(basename "$f") | $BYTES | $HUMAN | \`$SUM\` |" >> "$GITHUB_STEP_SUMMARY"
           done
 
       - name: Upload Release APK Artifact
@@ -128,8 +137,10 @@ jobs:
           name: LumeRead ${{ github.ref_type == 'tag' && github.ref_name || format('v1.0.{0}', github.run_number) }}
           body: |
             Automated cloud APK build for **LumeRead** (all unit tests passed).
-            - `LumeRead-release.apk` — Optimized, ultra-lightweight R8 release build (recommended)
+            - `LumeRead-release.apk` — Optimized, permanently signed R8 release build (recommended)
             - `LumeRead-debug.apk` — Debug build
+            - **Release SHA-256:** `${{ steps.apk_meta.outputs.release_sha256 }}`
           files: |
             dist/LumeRead-release.apk
             dist/LumeRead-debug.apk
+            dist/SHA256SUMS.txt
