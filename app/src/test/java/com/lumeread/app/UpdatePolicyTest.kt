@@ -21,7 +21,7 @@ class UpdatePolicyTest {
               "apkUrl": "https://github.com/BeginnerAman/LumeRead/releases/download/v1.3.1/LumeRead-release.apk",
               "sha256": "$validSha",
               "minSupportedCode": 7,
-              "changelog": "- Faster PDF scrolling"
+              "changelog": "- Faster PDF scrolling\n- Crisp dark glass"
             }
         """.trimIndent()
         val info = UpdatePolicy.parseVersionJson(raw)
@@ -29,6 +29,7 @@ class UpdatePolicyTest {
         assertEquals(8, info!!.versionCode)
         assertEquals("1.3.1", info.versionName)
         assertEquals(validSha, info.sha256)
+        assertEquals("- Faster PDF scrolling\n- Crisp dark glass", info.changelog)
         assertTrue(UpdatePolicy.isUpdateAvailable(7, info))
         assertFalse(UpdatePolicy.isUpdateAvailable(8, info))
     }

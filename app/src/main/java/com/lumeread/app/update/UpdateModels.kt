@@ -1,6 +1,5 @@
 package com.lumeread.app.update
 
-import org.json.JSONObject
 import java.util.Locale
 
 data class RemoteVersionInfo(
@@ -21,7 +20,8 @@ sealed interface UpdateCheckResult {
 }
 
 /**
- * Pure-Kotlin update validation and JSON parsing rules (zero Android dependencies for JVM tests).
+ * Pure-Kotlin update validation and JSON parsing rules (zero Android/org.json dependencies
+ * so JVM unit tests execute the exact same parser used at runtime on Android).
  */
 object UpdatePolicy {
 
@@ -36,27 +36,98 @@ object UpdatePolicy {
 
     fun parseVersionJson(rawJson: String): RemoteVersionInfo? {
         if (rawJson.isBlank()) return null
-        return runCatching {
-            val obj = JSONObject(rawJson)
-            val code = obj.optInt("versionCode", 0)
-            val name = obj.optString("versionName").trim()
-            val url = obj.optString("apkUrl").trim()
-            val sha = obj.optString("sha256").trim().lowercase(Locale.ROOT)
-            val minCode = obj.optInt("minSupportedCode", 1).coerceAtLeast(1)
-            val changelog = obj.optString("changelog").trim()
+        val fields = parseFlatJsonObject(rawJson) ?: return null
 
-            if (code <= 0 || name.isEmpty() || !isAllowedApkUrl(url)) return null
-            if (sha.isNotEmpty() && !SHA256_REGEX.matches(sha)) return null
+        val code = fields["versionCode"]?.toIntOrNull() ?: 0
+        val name = fields["versionName"]?.trim().orEmpty()
+        val url = fields["apkUrl"]?.trim().orEmpty()
+        val sha = fields["sha256"]?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val minCode = (fields["minSupportedCode"]?.toIntOrNull() ?: 1).coerceAtLeast(1)
+        val changelog = fields["changelog"]?.trim().orEmpty()
 
-            RemoteVersionInfo(
-                versionCode = code,
-                versionName = name,
-                apkUrl = url,
-                sha256 = sha,
-                minSupportedCode = minCode,
-                changelog = changelog
-            )
-        }.getOrNull()
+        if (code <= 0 || name.isEmpty() || !isAllowedApkUrl(url)) return null
+        if (sha.isNotEmpty() && !SHA256_REGEX.matches(sha)) return null
+
+        return RemoteVersionInfo(
+            versionCode = code,
+            versionName = name,
+            apkUrl = url,
+            sha256 = sha,
+            minSupportedCode = minCode,
+            changelog = changelog
+        )
+    }
+
+    /**
+     * Parses flat top-level JSON string/number fields cleanly, supporting standard JSON escapes.
+     */
+    private fun parseFlatJsonObject(src: String): Map<String, String>? {
+        val text = src.trim()
+        if (!text.startsWith("{") || !text.endsWith("}")) return null
+        val result = LinkedHashMap<String, String>()
+        var i = 1
+        val len = text.length - 1
+
+        fun skipWs() {
+            while (i < len && text[i].isWhitespace()) i++
+        }
+
+        fun readJsonString(): String? {
+            if (i >= len || text[i] != '"') return null
+            i++
+            val sb = StringBuilder()
+            while (i < len) {
+                val c = text[i++]
+                when (c) {
+                    '"' -> return sb.toString()
+                    '\\' -> {
+                        if (i >= len) return null
+                        when (val esc = text[i++]) {
+                            '"', '\\', '/' -> sb.append(esc)
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'u' -> {
+                                if (i + 4 > len) return null
+                                val hex = text.substring(i, i + 4).toIntOrNull(16) ?: return null
+                                sb.append(hex.toChar())
+                                i += 4
+                            }
+                            else -> sb.append(esc)
+                        }
+                    }
+                    else -> sb.append(c)
+                }
+            }
+            return null
+        }
+
+        while (i < len) {
+            skipWs()
+            if (i >= len) break
+            if (text[i] == ',') {
+                i++
+                continue
+            }
+            val key = readJsonString() ?: return null
+            skipWs()
+            if (i >= len || text[i] != ':') return null
+            i++
+            skipWs()
+            if (i >= len) return null
+
+            val value = if (text[i] == '"') {
+                readJsonString() ?: return null
+            } else {
+                val start = i
+                while (i < len && text[i] != ',' && text[i] != '}') i++
+                text.substring(start, i).trim()
+            }
+            result[key] = value
+        }
+        return result
     }
 
     fun isAllowedApkUrl(url: String?): Boolean {
