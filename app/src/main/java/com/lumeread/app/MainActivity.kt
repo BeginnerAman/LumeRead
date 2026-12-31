@@ -74,6 +74,7 @@ class MainActivity : AppCompatActivity() {
     private var scanJob: Job? = null
     private var searchDebounceJob: Job? = null
     private var pendingImportCategory: String? = null
+    private var hadStorageAccess: Boolean = false
     private lateinit var backCallback: OnBackPressedCallback
 
     private val openDocPicker = registerForActivityResult(
@@ -101,8 +102,16 @@ class MainActivity : AppCompatActivity() {
     private val legacyPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        updatePermissionBanner()
-        refreshLibrary(forceFullScan = true, userTriggered = false)
+        if (!handlePermissionStateChange()) {
+            updatePermissionBanner()
+            refreshLibrary(forceFullScan = true, userTriggered = false)
+        }
+    }
+
+    private val manageFilesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        handlePermissionStateChange()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -115,6 +124,8 @@ class MainActivity : AppCompatActivity() {
         updater = GitHubUpdater(this, store)
         pendingImportCategory = savedInstanceState?.getString(STATE_PENDING_IMPORT_CAT)
         promptedUpdateCode = savedInstanceState?.getInt(STATE_PROMPTED_UPDATE_CODE, -1) ?: -1
+        val nowHasAccess = hasStorageAccess()
+        hadStorageAccess = savedInstanceState?.getBoolean(STATE_HAD_STORAGE_ACCESS, nowHasAccess) ?: nowHasAccess
         selectedCategory = store.getSelectedCategory()
         sortOrder = store.getSortOrder()
 
@@ -130,9 +141,9 @@ class MainActivity : AppCompatActivity() {
         mergeAndRender(scanned = store.getCachedScannedDocs())
         updatePermissionBanner()
 
-        // Background refresh only when cache is empty or stale (> 15 min)
+        // Background refresh when cache is empty, stale (> 15 min), or permission isn't full yet
         val stale = (System.currentTimeMillis() - store.getLastScanMillis()) > SCAN_STALE_MS
-        if (allDocs.isEmpty() || stale) {
+        if (!nowHasAccess || allDocs.isEmpty() || stale) {
             refreshLibrary(forceFullScan = false, userTriggered = false)
         }
     }
@@ -141,13 +152,32 @@ class MainActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_PENDING_IMPORT_CAT, pendingImportCategory)
         outState.putInt(STATE_PROMPTED_UPDATE_CODE, promptedUpdateCode)
+        outState.putBoolean(STATE_HAD_STORAGE_ACCESS, hadStorageAccess)
     }
 
     override fun onResume() {
         super.onResume()
-        updatePermissionBanner()
-        pruneMissingLocalDocs()
+        val triggeredAutoScan = handlePermissionStateChange()
+        if (!triggeredAutoScan) {
+            pruneMissingLocalDocs()
+        }
         checkForAppUpdate(force = false)
+    }
+
+    /**
+     * Detects OFF -> ON storage permission transition (including Android 11+ Settings return)
+     * and immediately runs a single full scan so files appear without restarting or refreshing.
+     */
+    private fun handlePermissionStateChange(): Boolean {
+        val nowGranted = hasStorageAccess()
+        val justGranted = !hadStorageAccess && nowGranted
+        hadStorageAccess = nowGranted
+        updatePermissionBanner()
+        if (justGranted) {
+            refreshLibrary(forceFullScan = true, userTriggered = false, showFoundToast = true)
+            return true
+        }
+        return false
     }
 
     private fun setupBackNavigation() {
@@ -286,7 +316,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshLibrary(forceFullScan: Boolean, userTriggered: Boolean) {
+    private fun refreshLibrary(
+        forceFullScan: Boolean,
+        userTriggered: Boolean,
+        showFoundToast: Boolean = false
+    ) {
         if (scanJob?.isActive == true && !forceFullScan) return
         scanJob?.cancel()
         startRefreshSpin()
@@ -296,8 +330,9 @@ class MainActivity : AppCompatActivity() {
             store.saveCachedScannedDocs(scanned)
             mergeAndRender(scanned)
             stopRefreshSpin()
-            if (userTriggered) {
-                toast("Library refreshed (${allDocs.size} files)")
+            when {
+                userTriggered -> toast("Library refreshed (${allDocs.size} files)")
+                showFoundToast -> toast("Found ${allDocs.size} file${if (allDocs.size == 1) "" else "s"}")
             }
         }
     }
@@ -744,8 +779,12 @@ class MainActivity : AppCompatActivity() {
             val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
                 data = Uri.parse("package:$packageName")
             }
-            runCatching { startActivity(intent) }.onFailure {
-                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            runCatching { manageFilesLauncher.launch(intent) }.onFailure {
+                runCatching {
+                    manageFilesLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }.onFailure {
+                    toast("Could not open storage settings")
+                }
             }
         } else {
             legacyPermissionLauncher.launch(
@@ -787,5 +826,6 @@ class MainActivity : AppCompatActivity() {
         private const val SCAN_STALE_MS = 15L * 60 * 1000
         private const val STATE_PENDING_IMPORT_CAT = "state_pending_import_cat"
         private const val STATE_PROMPTED_UPDATE_CODE = "state_prompted_update_code"
+        private const val STATE_HAD_STORAGE_ACCESS = "state_had_storage_access"
     }
 }
