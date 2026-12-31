@@ -3,10 +3,10 @@
 > Single source of truth for progress, audit scores, measurements, decisions, and releases.
 
 ## 1. Current Status
-- **Active Release:** **`v1.2.0`** *(Released & Verified — 2 HIGH + 4 MEDIUM + Pro UX Fixes)*
-- **Latest Release Page:** [v1.2.0](https://github.com/BeginnerAman/LumeRead/releases/tag/v1.2.0)
+- **Active Release:** **`v1.3.0`** *(Released, Permanently Signed & In-App Updater Live)*
+- **Latest Release Page:** [v1.3.0](https://github.com/BeginnerAman/LumeRead/releases/tag/v1.3.0)
 - **Repository:** https://github.com/BeginnerAman/LumeRead *(public)*
-- **Updated Quality Score:** **`~9.7 / 10`** *(native close-lock, highlightAuto cap, O(1) ZIP cache, buffered xref, Go-to-Page, ACTION_SEND)*
+- **Updated Quality Score:** **`~9.8 / 10`** *(permanent signing + SHA-256 verified glass in-app updater + `version.json`)*
 
 ## 2. Release & Phase Log
 
@@ -21,7 +21,8 @@
 | Patch `v1.0.1` | Context-Aware Add Pill & Import | Done | `b5774df` | `50788970464` | `2,113,328 B` | `5,423,233 B` |
 | **`v1.1.0`** | **Full Audit Upgrade Bundle** | Done | `10ef6bc` | `50798300333` | `2,122,752 B` | `5,439,128 B` |
 | **`v1.1.1`** | **Anti-Hang Large-PDF Hotfix** | Done | `2328a36` | `50801989877` | `2,126,540 B` | `5,447,832 B` |
-| **`v1.2.0`** | **2 HIGH + 4 MEDIUM + Pro UX** | Done | `a488eef` | `52927076930` | **`2,129,284 B` (~2.03 MB)** | **`5,452,392 B` (~5.20 MB)** |
+| **`v1.2.0`** | **2 HIGH + 4 MEDIUM + Pro UX** | Done | `a488eef` | `52927076930` | `2,129,284 B` | `5,452,392 B` |
+| **`v1.3.0`** | **Permanent Signing + Glass In-App Updater** | Done | `cb9c64f` | `52930921042` | **`2,139,764 B` (~2.04 MB)** | **`5,479,146 B` (~5.23 MB)** |
 
 ## 3. v1.1.0 Upgrade Matrix (All Done)
 

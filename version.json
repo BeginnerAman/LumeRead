@@ -1,0 +1,8 @@
+{
+  "versionCode": 7,
+  "versionName": "1.3.0",
+  "apkUrl": "https://github.com/BeginnerAman/LumeRead/releases/download/v1.3.0/LumeRead-release.apk",
+  "sha256": "ea0e4b5a9f4bf6ac36fb52decca84b6d87e11547a640b69fe8d351910414b5ab",
+  "minSupportedCode": 7,
+  "changelog": "- Added zero-clutter frosted-glass in-app updater (no uninstall needed for future updates)\n- Switched to permanent 25-year release signing keystore\n- Added SHA-256 package verification before install\n- Added subtle Update pill when a new version is available and Check for updates inside Sort & App menu"
+}
