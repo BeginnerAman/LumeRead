@@ -3,10 +3,10 @@
 > Single source of truth for progress, audit scores, measurements, decisions, and releases.
 
 ## 1. Current Status
-- **Active Release:** **`v1.3.0`** *(Released, Permanently Signed & In-App Updater Live)*
-- **Latest Release Page:** [v1.3.0](https://github.com/BeginnerAman/LumeRead/releases/tag/v1.3.0)
+- **Active Release:** **`v1.3.1`** *(Released, Permanently Signed & Live in In-App Updater)*
+- **Latest Release Page:** [v1.3.1](https://github.com/BeginnerAman/LumeRead/releases/tag/v1.3.1)
 - **Repository:** https://github.com/BeginnerAman/LumeRead *(public)*
-- **Updated Quality Score:** **`~9.8 / 10`** *(permanent signing + SHA-256 verified glass in-app updater + `version.json`)*
+- **Updated Quality Score:** **`~9.9 / 10`** *(instant permission auto-scan + permanent signing + glass in-app updater)*
 
 ## 2. Release & Phase Log
 
@@ -22,7 +22,8 @@
 | **`v1.1.0`** | **Full Audit Upgrade Bundle** | Done | `10ef6bc` | `50798300333` | `2,122,752 B` | `5,439,128 B` |
 | **`v1.1.1`** | **Anti-Hang Large-PDF Hotfix** | Done | `2328a36` | `50801989877` | `2,126,540 B` | `5,447,832 B` |
 | **`v1.2.0`** | **2 HIGH + 4 MEDIUM + Pro UX** | Done | `a488eef` | `52927076930` | `2,129,284 B` | `5,452,392 B` |
-| **`v1.3.0`** | **Permanent Signing + Glass In-App Updater** | Done | `cb9c64f` | `52930921042` | **`2,139,764 B` (~2.04 MB)** | **`5,479,146 B` (~5.23 MB)** |
+| **`v1.3.0`** | **Permanent Signing + Glass In-App Updater** | Done | `cb9c64f` | `52930921042` | `2,139,764 B` | `5,479,146 B` |
+| **`v1.3.1`** | **Instant Permission Grant Auto-Scan** | Done | `6376bc2` | `52932651946` | **`2,140,004 B` (~2.04 MB)** | **`5,479,906 B` (~5.23 MB)** |
 
 ## 3. v1.1.0 Upgrade Matrix (All Done)
 

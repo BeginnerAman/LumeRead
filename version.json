@@ -1,8 +1,8 @@
 {
-  "versionCode": 7,
-  "versionName": "1.3.0",
-  "apkUrl": "https://github.com/BeginnerAman/LumeRead/releases/download/v1.3.0/LumeRead-release.apk",
-  "sha256": "ea0e4b5a9f4bf6ac36fb52decca84b6d87e11547a640b69fe8d351910414b5ab",
+  "versionCode": 8,
+  "versionName": "1.3.1",
+  "apkUrl": "https://github.com/BeginnerAman/LumeRead/releases/download/v1.3.1/LumeRead-release.apk",
+  "sha256": "3fba1a6b525e0bdfa8b8760dda2c8505327fcaaa85da5dd24ad35682f77ac357",
   "minSupportedCode": 7,
-  "changelog": "- Added zero-clutter frosted-glass in-app updater (no uninstall needed for future updates)\n- Switched to permanent 25-year release signing keystore\n- Added SHA-256 package verification before install\n- Added subtle Update pill when a new version is available and Check for updates inside Sort & App menu"
+  "changelog": "- Files now appear immediately after granting storage permission on Android 11+ (no restart or manual refresh needed)\n- Added reliable Settings return callback via ActivityResultLauncher"
 }
