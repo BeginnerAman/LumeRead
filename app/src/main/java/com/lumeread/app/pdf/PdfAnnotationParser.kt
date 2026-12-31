@@ -178,23 +178,39 @@ object PdfAnnotationParser {
         expired: () -> Boolean
     ): XrefTrailerInfo? {
         raf.seek(offset)
-        val firstLine = raf.readLine() ?: return null
-        if (!firstLine.trim().startsWith("xref")) return null // compressed xref stream; skip safely
+        val maxRead = (raf.length() - offset).coerceAtMost(512L * 1024L).toInt()
+        if (maxRead <= 4) return null
+
+        // Buffered chunk read avoids 20,000+ byte-by-byte syscalls from raf.readLine()
+        val buf = ByteArray(maxRead)
+        var filled = 0
+        while (filled < maxRead && !expired()) {
+            val n = raf.read(buf, filled, maxRead - filled)
+            if (n <= 0) break
+            filled += n
+            // Stop reading early once we've seen the trailer dictionary end
+            val tailCheckStart = (filled - 1024).coerceAtLeast(0)
+            val tailSlice = String(buf, tailCheckStart, filled - tailCheckStart, ISO_8859_1)
+            if (tailSlice.contains("startxref") || tailSlice.contains("%%EOF")) break
+        }
+        val sectionText = String(buf, 0, filled, ISO_8859_1)
+        val lines = sectionText.split('\n')
+        if (lines.isEmpty() || !lines[0].trim().startsWith("xref")) return null
 
         var totalRead = outOffsets.size
         var trailerRoot: Int? = null
         var prevOffset: Long? = null
+        var idx = 1
 
-        while (!expired()) {
-            val line = raf.readLine() ?: break
-            val trimmed = line.trim()
+        while (idx < lines.size && !expired()) {
+            val trimmed = lines[idx].trim()
+            idx++
             if (trimmed.isEmpty()) continue
             if (trimmed.startsWith("trailer")) {
-                val buf = ByteArray(2048)
-                val n = raf.read(buf)
-                val trailerText = trimmed + " " + if (n > 0) String(buf, 0, n, ISO_8859_1) else ""
-                trailerRoot = ROOT_REF_REGEX.find(trailerText)?.groupValues?.get(1)?.toIntOrNull()
-                prevOffset = Regex("""/Prev\s+(\d+)""").find(trailerText)?.groupValues?.get(1)?.toLongOrNull()
+                val trailerRest = (listOf(trimmed) + lines.subList(idx, minOf(lines.size, idx + 40)))
+                    .joinToString(" ")
+                trailerRoot = ROOT_REF_REGEX.find(trailerRest)?.groupValues?.get(1)?.toIntOrNull()
+                prevOffset = Regex("""/Prev\s+(\d+)""").find(trailerRest)?.groupValues?.get(1)?.toLongOrNull()
                 break
             }
 
@@ -203,9 +219,10 @@ object PdfAnnotationParser {
                 val startObj = parts[0].toIntOrNull() ?: break
                 val count = parts[1].toIntOrNull() ?: break
                 for (i in 0 until count) {
-                    if (expired() || totalRead >= MAX_XREF_ENTRIES) break
-                    val entryLine = raf.readLine() ?: break
-                    val m = XREF_ENTRY_REGEX.find(entryLine.trim()) ?: continue
+                    if (expired() || totalRead >= MAX_XREF_ENTRIES || idx >= lines.size) break
+                    val entryLine = lines[idx].trim()
+                    idx++
+                    val m = XREF_ENTRY_REGEX.find(entryLine) ?: continue
                     if (m.groupValues[3] == "n") {
                         val byteOff = m.groupValues[1].toLongOrNull() ?: continue
                         val id = startObj + i

@@ -66,6 +66,8 @@ class TextDocReaderActivity : AppCompatActivity() {
     private var zipBaseDir: String? = null
     private var zipDocEntries: List<String> = emptyList()
     private var activeZipEntry: String? = null
+    private var cachedZipTempFile: File? = null
+    private var forcedPlainDueToSize: Boolean = false
 
     private var focusMode = false
     private var searchOpen = false
@@ -94,9 +96,16 @@ class TextDocReaderActivity : AppCompatActivity() {
         }
 
         val isExternalView = intent.action == Intent.ACTION_VIEW
+        val isExternalSend = intent.action == Intent.ACTION_SEND
         val title: String
-        if (isExternalView) {
-            docUri = intent.data
+        if (isExternalView || isExternalSend) {
+            docUri = if (isExternalSend) {
+                androidx.core.content.IntentCompat.getParcelableExtra(
+                    intent, Intent.EXTRA_STREAM, Uri::class.java
+                ) ?: intent.data
+            } else {
+                intent.data
+            }
             docFilePath = null
             docKey = ""
             shouldPersistProgress = false
@@ -209,6 +218,12 @@ class TextDocReaderActivity : AppCompatActivity() {
                 showError(err.localizedMessage ?: "Unable to read this document.")
             }.onSuccess { text ->
                 docContent = text
+                val isMd = docType == DocType.MD ||
+                    activeZipEntry?.let { DocType.fromFileName(it) == DocType.MD } == true
+                forcedPlainDueToSize = isMd && text.length > LARGE_MD_PLAIN_THRESHOLD
+                if (forcedPlainDueToSize) {
+                    toast("Large Markdown (${text.length / 1024} KB): opened in fast plain mode")
+                }
                 val progress = if (shouldPersistProgress) store.getProgress(docKey) else null
                 lastScrollPct = progress?.scrollPct ?: 0
                 lastScrollY = progress?.scrollY ?: 0
@@ -218,15 +233,54 @@ class TextDocReaderActivity : AppCompatActivity() {
         }
     }
 
+    private fun getEffectiveZipFile(): File? {
+        val direct = docFilePath?.let { File(it) }?.takeIf { it.exists() && it.canRead() }
+        if (direct != null) return direct
+        cachedZipTempFile?.takeIf { it.exists() && it.canRead() }?.let { return it }
+
+        // Cache content:// ZIP once in cacheDir (<= 32 MB) so image lookups are O(1) via ZipFile
+        val src = docUri?.let { runCatching { contentResolver.openInputStream(it) }.getOrNull() } ?: return null
+        val temp = runCatching { File.createTempFile("lr_zip_", ".zip", cacheDir) }.getOrNull() ?: return null
+        val ok = runCatching {
+            src.use { input ->
+                temp.outputStream().buffered().use { output ->
+                    val buf = ByteArray(16384)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_ZIP_TEMP_BYTES) return@runCatching false
+                        output.write(buf, 0, n)
+                    }
+                    true
+                }
+            }
+        }.getOrDefault(false)
+        return if (ok) {
+            cachedZipTempFile = temp
+            temp
+        } else {
+            temp.delete()
+            null
+        }
+    }
+
     private fun loadZipEntry(preferred: String?): String {
-        val entries = ZipDocResolver.listDocEntries { openSourceStream() }
+        val zipFile = getEffectiveZipFile()
+        val entries = ZipDocResolver.listDocEntries {
+            if (zipFile != null) runCatching { FileInputStream(zipFile) }.getOrNull() else openSourceStream()
+        }
         if (entries.isEmpty()) error("No Markdown or text files found inside this ZIP.")
         zipDocEntries = entries
         val chosen = if (preferred != null && preferred in entries) preferred else entries.first()
         activeZipEntry = chosen
         zipBaseDir = ZipDocResolver.parentDir(chosen)
-        val bytes = ZipDocResolver.readEntryBytes({ openSourceStream() }, chosen, ZipDocResolver.MAX_TEXT_BYTES)
-            ?: error("Could not read \"$chosen\" from ZIP.")
+        val bytes = ZipDocResolver.readEntryBytes(
+            { if (zipFile != null) runCatching { FileInputStream(zipFile) }.getOrNull() else openSourceStream() },
+            chosen,
+            ZipDocResolver.MAX_TEXT_BYTES
+        ) ?: error("Could not read \"$chosen\" from ZIP.")
         runOnUiThread { binding.tvTitle.text = chosen.substringAfterLast('/') }
         return bytes.toString(Charsets.UTF_8)
     }
@@ -243,7 +297,8 @@ class TextDocReaderActivity : AppCompatActivity() {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .addPathHandler("/zip/") { relPath ->
                 val decoded = runCatching { URLDecoder.decode(relPath, "UTF-8") }.getOrDefault(relPath)
-                val f = docFilePath?.let { File(it) }?.takeIf { it.canRead() }
+                val f = cachedZipTempFile?.takeIf { it.exists() && it.canRead() }
+                    ?: docFilePath?.let { File(it) }?.takeIf { it.canRead() }
                 val entry = ZipDocResolver.readImageEntry(f, { openSourceStream() }, decoded)
                 if (entry != null) {
                     WebResourceResponse(entry.mimeType, null, ByteArrayInputStream(entry.bytes))
@@ -500,7 +555,7 @@ class TextDocReaderActivity : AppCompatActivity() {
     inner class NativeBridge {
         @JavascriptInterface
         fun getDocMetaJson(): String {
-            val effectiveMode = if (docType == DocType.TXT ||
+            val effectiveMode = if (forcedPlainDueToSize || docType == DocType.TXT ||
                 activeZipEntry?.let { DocType.fromFileName(it) == DocType.TXT } == true
             ) "txt" else "md"
 
@@ -593,6 +648,8 @@ class TextDocReaderActivity : AppCompatActivity() {
             wv.destroy()
         }
         webView = null
+        cachedZipTempFile?.let { runCatching { it.delete() } }
+        cachedZipTempFile = null
         super.onDestroy()
     }
 
@@ -602,5 +659,7 @@ class TextDocReaderActivity : AppCompatActivity() {
         const val EXTRA_PATH = "extra_path"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_TYPE = "extra_type"
+        private const val LARGE_MD_PLAIN_THRESHOLD = 1_500_000
+        private const val MAX_ZIP_TEMP_BYTES = 32L * 1024 * 1024
     }
 }

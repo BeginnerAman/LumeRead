@@ -92,8 +92,11 @@ function runSearch(query) {
   const lowerQ = q.toLowerCase();
   const root = activeRoot();
   const textNodes = [];
+  const MAX_MARKS = 400;
+  let estimatedMatches = 0;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
+      if (estimatedMatches >= MAX_MARKS) return NodeFilter.FILTER_REJECT;
       if (!node.nodeValue || !node.nodeValue.toLowerCase().includes(lowerQ)) {
         return NodeFilter.FILTER_SKIP;
       }
@@ -104,9 +107,11 @@ function runSearch(query) {
       return NodeFilter.FILTER_ACCEPT;
     }
   });
-  while (walker.nextNode()) textNodes.push(walker.currentNode);
+  while (walker.nextNode() && estimatedMatches < MAX_MARKS) {
+    textNodes.push(walker.currentNode);
+    estimatedMatches += 1;
+  }
 
-  const MAX_MARKS = 400;
   for (const node of textNodes) {
     if (searchMarks.length >= MAX_MARKS) break;
     const text = node.nodeValue;
@@ -201,32 +206,43 @@ window.LumeRead = {
   boot() {
     const b = bridge();
     if (!b) return;
-    const rawMeta = b.getDocMetaJson?.() || "{}";
-    const meta = JSON.parse(rawMeta);
-    const content = b.getDocContent?.() || "";
-    isPlainMode = meta.mode === "txt";
-    applyPrefs(meta.prefs || {});
+    try {
+      const rawMeta = b.getDocMetaJson?.() || "{}";
+      const meta = JSON.parse(rawMeta);
+      const content = b.getDocContent?.() || "";
+      isPlainMode = meta.mode === "txt";
+      applyPrefs(meta.prefs || {});
 
-    if (isPlainMode) {
+      if (isPlainMode) {
+        articleEl.hidden = true;
+        plainEl.hidden = false;
+        plainEl.textContent = content;
+        b.onTocReady?.("[]");
+      } else {
+        plainEl.hidden = true;
+        articleEl.hidden = false;
+        const { html, toc } = renderMarkdown(content, meta.zipBaseDir ?? null);
+        articleEl.innerHTML = html;
+        b.onTocReady?.(JSON.stringify(toc));
+        enhanceRichContent(articleEl, currentTheme).then(() => {
+          if (meta.scrollY > 0 || meta.scrollPct > 0) {
+            window.LumeRead.restoreScroll(meta.scrollY || 0, meta.scrollPct || 0);
+          }
+        });
+      }
+
+      if (meta.scrollY > 0 || meta.scrollPct > 0) {
+        window.LumeRead.restoreScroll(meta.scrollY || 0, meta.scrollPct || 0);
+        // Re-verify once after lazy images settle
+        setTimeout(() => {
+          window.LumeRead.restoreScroll(meta.scrollY || 0, meta.scrollPct || 0);
+        }, 350);
+      }
+    } catch (err) {
       articleEl.hidden = true;
       plainEl.hidden = false;
-      plainEl.textContent = content;
+      plainEl.textContent = "Unable to render this document safely.";
       b.onTocReady?.("[]");
-    } else {
-      plainEl.hidden = true;
-      articleEl.hidden = false;
-      const { html, toc } = renderMarkdown(content, meta.zipBaseDir ?? null);
-      articleEl.innerHTML = html;
-      b.onTocReady?.(JSON.stringify(toc));
-      enhanceRichContent(articleEl, currentTheme).then(() => {
-        if (meta.scrollY > 0 || meta.scrollPct > 0) {
-          window.LumeRead.restoreScroll(meta.scrollY || 0, meta.scrollPct || 0);
-        }
-      });
-    }
-
-    if (meta.scrollY > 0 || meta.scrollPct > 0) {
-      window.LumeRead.restoreScroll(meta.scrollY || 0, meta.scrollPct || 0);
     }
   }
 };

@@ -27,6 +27,8 @@ class DocStore(context: Context) {
     // In-memory caches avoid re-parsing JSON on every scroll/filter/render cycle
     private var assignmentsCache: MutableMap<String, String>? = null
     private var progressCache: MutableMap<String, DocProgress>? = null
+    private var pinnedCache: MutableSet<String>? = null
+    private var customTitlesCache: MutableMap<String, String>? = null
 
     // --- Categories ---
 
@@ -142,20 +144,28 @@ class DocStore(context: Context) {
     // --- Pin & Rename ---
 
     fun getPinnedKeys(): Set<String> {
-        val raw = prefs.getString(KEY_PINNED, null) ?: return emptySet()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildSet {
+        pinnedCache?.let { return it.toSet() }
+        val raw = prefs.getString(KEY_PINNED, null)
+        val parsed = if (raw.isNullOrBlank()) {
+            mutableSetOf()
+        } else {
+            runCatching {
+                val arr = JSONArray(raw)
+                val set = mutableSetOf<String>()
                 for (i in 0 until arr.length()) {
                     val v = arr.optString(i).trim()
-                    if (v.isNotEmpty()) add(v)
+                    if (v.isNotEmpty()) set.add(v)
                 }
-            }
-        }.getOrDefault(emptySet())
+                set
+            }.getOrDefault(mutableSetOf())
+        }
+        pinnedCache = parsed
+        return parsed.toSet()
     }
 
     fun togglePinned(docKey: String): Boolean {
-        val set = getPinnedKeys().toMutableSet()
+        if (pinnedCache == null) getPinnedKeys()
+        val set = pinnedCache ?: mutableSetOf<String>().also { pinnedCache = it }
         val nowPinned = if (set.contains(docKey)) {
             set.remove(docKey)
             false
@@ -169,10 +179,17 @@ class DocStore(context: Context) {
         return nowPinned
     }
 
-    fun getCustomTitles(): Map<String, String> = readStringMap(KEY_CUSTOM_TITLES)
+    fun getCustomTitles(): Map<String, String> {
+        val cached = customTitlesCache ?: readStringMap(KEY_CUSTOM_TITLES).toMutableMap().also {
+            customTitlesCache = it
+        }
+        return cached.toMap()
+    }
 
     fun setCustomTitle(docKey: String, title: String?) {
-        val map = getCustomTitles().toMutableMap()
+        val map = customTitlesCache ?: readStringMap(KEY_CUSTOM_TITLES).toMutableMap().also {
+            customTitlesCache = it
+        }
         val clean = title?.trim()
         if (clean.isNullOrEmpty()) map.remove(docKey) else map[docKey] = clean
         writeStringMap(KEY_CUSTOM_TITLES, map)
@@ -265,10 +282,14 @@ class DocStore(context: Context) {
         if (assignments.remove(docKey) != null) saveAssignments(assignments)
 
         val titles = getCustomTitles().toMutableMap()
-        if (titles.remove(docKey) != null) writeStringMap(KEY_CUSTOM_TITLES, titles)
+        if (titles.remove(docKey) != null) {
+            customTitlesCache = titles
+            writeStringMap(KEY_CUSTOM_TITLES, titles)
+        }
 
         val pinned = getPinnedKeys().toMutableSet()
         if (pinned.remove(docKey)) {
+            pinnedCache = pinned
             val arr = JSONArray()
             pinned.forEach { arr.put(it) }
             prefs.edit().putString(KEY_PINNED, arr.toString()).apply()

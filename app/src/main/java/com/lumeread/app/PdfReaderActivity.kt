@@ -86,13 +86,20 @@ class PdfReaderActivity : AppCompatActivity() {
         }
 
         val isExternalView = intent.action == Intent.ACTION_VIEW
+        val isExternalSend = intent.action == Intent.ACTION_SEND
         val uri: Uri?
         val filePath: String?
         val title: String
 
-        if (isExternalView) {
-            // Untrusted external caller: accept only intent.data and ignore internal extras
-            uri = intent.data
+        if (isExternalView || isExternalSend) {
+            // Untrusted external caller: accept only intent.data / EXTRA_STREAM and ignore internal extras
+            uri = if (isExternalSend) {
+                androidx.core.content.IntentCompat.getParcelableExtra(
+                    intent, Intent.EXTRA_STREAM, Uri::class.java
+                ) ?: intent.data
+            } else {
+                intent.data
+            }
             filePath = null
             docKey = ""
             shouldPersistProgress = false
@@ -158,6 +165,9 @@ class PdfReaderActivity : AppCompatActivity() {
             pageAdapter?.nightMode = nightMode
             scheduleAutoHide()
         }
+
+        binding.tvPageCounter.setOnClickListener { showGoToPageDialog() }
+        binding.tvCornerPagePill.setOnClickListener { showGoToPageDialog() }
 
         binding.rvPages.onSingleTapAt = { contentX, contentY ->
             handleTapAt(contentX, contentY)
@@ -227,6 +237,26 @@ class PdfReaderActivity : AppCompatActivity() {
         binding.seekPage.progress = safeTarget
         binding.rvPages.resetZoom()
         layoutManager.scrollToPositionWithOffset(safeTarget, 0)
+    }
+
+    private fun showGoToPageDialog() {
+        if (totalPages <= 1) return
+        autoHideJob?.cancel()
+        GlassDialogs.input(
+            context = this,
+            title = "Go to Page (1–$totalPages)",
+            hint = "Page number",
+            initialText = (currentPage + 1).toString(),
+            saveText = "Go"
+        ) { raw ->
+            val target = raw.toIntOrNull()
+            if (target == null || target !in 1..totalPages) {
+                toast("Enter a page between 1 and $totalPages")
+            } else {
+                jumpToPage(target - 1, rememberReturn = true)
+            }
+            scheduleAutoHide()
+        }
     }
 
     private fun confirmAndOpenExternalLink(url: String) {
@@ -316,7 +346,14 @@ class PdfReaderActivity : AppCompatActivity() {
             binding.progressReader.visibility = View.GONE
 
             result.onFailure { err ->
-                showError(err.localizedMessage ?: "Unable to open this PDF (it may be protected or damaged).")
+                val msg = if (err is SecurityException ||
+                    err.localizedMessage?.contains("password", ignoreCase = true) == true
+                ) {
+                    "This PDF is password-protected. Please unlock it first to read."
+                } else {
+                    err.localizedMessage ?: "Unable to open this PDF (it may be damaged)."
+                }
+                showError(msg)
             }.onSuccess { pdfRenderer ->
                 renderer = pdfRenderer
                 totalPages = pdfRenderer.pageCount
@@ -486,6 +523,11 @@ class PdfReaderActivity : AppCompatActivity() {
         if (shouldPersistProgress && totalPages > 0) {
             store.savePdfProgress(docKey, currentPage, totalPages)
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        renderer?.trimMemory(level)
     }
 
     override fun onDestroy() {

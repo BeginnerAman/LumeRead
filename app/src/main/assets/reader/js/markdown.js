@@ -3,7 +3,9 @@ import { Marked, Renderer } from "../vendor/marked.esm.js";
 import DOMPurify from "../vendor/purify.es.mjs";
 import hljs from "../vendor/highlight.esm.js";
 
-const MAX_HLJS_BYTES = 120000;
+const MAX_HLJS_BLOCK_BYTES = 32000;
+const MAX_HLJS_AUTO_BYTES = 4000;
+const MAX_TOTAL_HLJS_BYTES = 160000;
 const SAFE_PROTOCOL_RE = /^(https?:|mailto:|#)/i;
 const SAFE_IMAGE_RE = /^(https?:|data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,|\/zip\/)/i;
 let hooksRegistered = false;
@@ -108,20 +110,26 @@ function resolveZipImagePath(src, zipBaseDir) {
   return "https://appassets.androidplatform.net/zip/" + stack.map(encodeURIComponent).join("/");
 }
 
-function highlightCode(text, lang) {
+function highlightCode(text, lang, budget) {
   const cleanLang = (lang || "").trim().split(/\s+/)[0].toLowerCase();
-  if (text.length > MAX_HLJS_BYTES) {
+  if (text.length > MAX_HLJS_BLOCK_BYTES || budget.used + text.length > MAX_TOTAL_HLJS_BYTES) {
     return { html: escapeHtml(text), langLabel: cleanLang || "text" };
   }
   try {
     if (cleanLang && hljs.getLanguage(cleanLang)) {
+      budget.used += text.length;
       return {
         html: hljs.highlight(text, { language: cleanLang, ignoreIllegals: true }).value,
         langLabel: cleanLang
       };
     }
-    const auto = hljs.highlightAuto(text);
-    return { html: auto.value, langLabel: cleanLang || auto.language || "text" };
+    // Cap highlightAuto strictly to 4 KB to prevent multi-second CPU freezes on unlabeled code blocks
+    if (!cleanLang && text.length <= MAX_HLJS_AUTO_BYTES) {
+      budget.used += text.length;
+      const auto = hljs.highlightAuto(text);
+      return { html: auto.value, langLabel: auto.language || "text" };
+    }
+    return { html: escapeHtml(text), langLabel: cleanLang || "text" };
   } catch {
     return { html: escapeHtml(text), langLabel: cleanLang || "text" };
   }
@@ -153,6 +161,7 @@ export function sanitizeSvg(dirtySvg) {
 export function renderMarkdown(source, zipBaseDir = null) {
   const slugCounts = new Map();
   const toc = [];
+  const hlBudget = { used: 0 };
   const renderer = new Renderer();
   const baseTable = Renderer.prototype.table;
   const baseImage = Renderer.prototype.image;
@@ -168,7 +177,7 @@ export function renderMarkdown(source, zipBaseDir = null) {
   };
 
   renderer.code = function ({ text, lang }) {
-    const { html, langLabel } = highlightCode(text, lang);
+    const { html, langLabel } = highlightCode(text, lang, hlBudget);
     const safeLabel = escapeHtml(langLabel);
     const copyBtn = `<span class="copy-btn" role="button" tabindex="0" data-copy="1">Copy</span>`;
     const header = `<div class="code-block__header"><span class="code-block__lang">${safeLabel}</span>${copyBtn}</div>`;

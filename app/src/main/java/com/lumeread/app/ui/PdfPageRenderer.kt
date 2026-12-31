@@ -1,6 +1,7 @@
 package com.lumeread.app.ui
 
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -24,10 +25,11 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Hang-proof, low-RAM wrapper over Android's native PdfRenderer.
+ * Crash-safe, hang-proof, low-RAM wrapper over Android's native PdfRenderer.
  * - Opens in <100 ms: ZERO blocking link scan before Page 1 renders.
- * - Low-RAM aware bitmap cache & render width caps.
- * - Background, cancellable, time-bounded link extraction (seek-based xref on large PDFs).
+ * - Native `nativeLock` strictly synchronizes `close()` against active `openPage()`/`render()`
+ *   calls so pressing Back mid-render can NEVER throw IllegalStateException or native SIGSEGV.
+ * - Low-RAM aware bitmap cache & `trimMemory()` support.
  */
 class PdfPageRenderer private constructor(
     private val context: Context,
@@ -39,7 +41,7 @@ class PdfPageRenderer private constructor(
 ) {
     val pageCount: Int = renderer.pageCount
 
-    private val mutex = Mutex()
+    private val nativeLock = Any()
     private val linkMutex = Mutex()
     private val closed = AtomicBoolean(false)
     private val pageAspectRatios = arrayOfNulls<Float>(pageCount)
@@ -76,13 +78,23 @@ class PdfPageRenderer private constructor(
         pageCropMeta.fill(null)
     }
 
+    @Suppress("DEPRECATION")
+    fun trimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> cache.evictAll()
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> cache.trimToSize(maxCacheBytes / 2)
+        }
+    }
+
     suspend fun getLinks(pageIndex: Int): List<PdfLink> = withContext(Dispatchers.IO) {
         if (closed.get() || pageIndex < 0 || pageIndex >= pageCount) return@withContext emptyList()
         if (Build.VERSION.SDK_INT >= 35) {
-            mutex.withLock {
-                if (closed.get()) return@withLock emptyList()
-                nativeLinksCache[pageIndex]?.let { return@withLock it }
-                val extracted = extractNativeLinksApi35(pageIndex)
+            synchronized(nativeLock) {
+                if (closed.get()) return@withContext emptyList()
+                nativeLinksCache[pageIndex]?.let { return@withContext it }
+                val extracted = extractNativeLinksApi35Locked(pageIndex)
                 nativeLinksCache[pageIndex] = extracted
                 extracted
             }
@@ -112,7 +124,6 @@ class PdfPageRenderer private constructor(
             )
         }
 
-        // For content:// URIs, skip full-buffer read if larger than 4 MB (prevents OOM/hang!)
         val pfdSize = runCatching { pfd.statSize }.getOrDefault(-1L)
         if (pfdSize <= 0L || pfdSize > PdfAnnotationParser.MAX_PDF_BYTES.toLong()) {
             return@runCatching emptyMap()
@@ -139,7 +150,7 @@ class PdfPageRenderer private constructor(
         )
     }.getOrDefault(emptyMap())
 
-    private fun extractNativeLinksApi35(pageIndex: Int): List<PdfLink> {
+    private fun extractNativeLinksApi35Locked(pageIndex: Int): List<PdfLink> {
         if (Build.VERSION.SDK_INT < 35 || closed.get()) return emptyList()
         return runCatching {
             renderer.openPage(pageIndex).use { page ->
@@ -193,12 +204,14 @@ class PdfPageRenderer private constructor(
             if (!cached.isRecycled) return@withContext cached
         }
 
-        mutex.withLock {
-            if (closed.get()) return@withLock null
-            cache.get(pageIndex)?.let { cached ->
-                if (!cached.isRecycled) return@withLock cached
+        var cachedHit: Bitmap? = null
+        val renderedPair = synchronized(nativeLock) {
+            if (closed.get()) return@synchronized null
+            val cached = cache.get(pageIndex)
+            if (cached != null && !cached.isRecycled) {
+                cachedHit = cached
+                return@synchronized null
             }
-
             runCatching {
                 renderer.openPage(pageIndex).use { page ->
                     val rawRatio = page.height.toFloat() / page.width.coerceAtLeast(1).toFloat()
@@ -210,30 +223,36 @@ class PdfPageRenderer private constructor(
                         renderHeight,
                         Bitmap.Config.ARGB_8888
                     )
-                    val canvas = Canvas(rawBitmap)
-                    canvas.drawColor(Color.WHITE)
-
-                    page.render(
-                        rawBitmap,
-                        null,
-                        null,
-                        PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
-                    )
-
-                    val (finalBitmap, cropMeta) = if (cropMargins) {
-                        trimWhiteMargins(rawBitmap)
-                    } else {
-                        rawBitmap to PageCropMeta.FULL
-                    }
-
-                    pageCropMeta[pageIndex] = cropMeta
-                    pageAspectRatios[pageIndex] =
-                        finalBitmap.height.toFloat() / finalBitmap.width.coerceAtLeast(1).toFloat()
-                    cache.put(pageIndex, finalBitmap)
-                    finalBitmap
+                    Canvas(rawBitmap).drawColor(Color.WHITE)
+                    page.render(rawBitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    rawBitmap
                 }
             }.getOrNull()
         }
+        cachedHit?.let { return@withContext it }
+        if (renderedPair == null) return@withContext null
+
+        if (closed.get()) {
+            renderedPair.recycle()
+            return@withContext null
+        }
+
+        val (finalBitmap, cropMeta) = if (cropMargins) {
+            trimWhiteMargins(renderedPair)
+        } else {
+            renderedPair to PageCropMeta.FULL
+        }
+
+        if (closed.get()) {
+            finalBitmap.recycle()
+            return@withContext null
+        }
+
+        pageCropMeta[pageIndex] = cropMeta
+        pageAspectRatios[pageIndex] =
+            finalBitmap.height.toFloat() / finalBitmap.width.coerceAtLeast(1).toFloat()
+        cache.put(pageIndex, finalBitmap)
+        finalBitmap
     }
 
     private fun trimWhiteMargins(src: Bitmap): Pair<Bitmap, PageCropMeta> {
@@ -292,13 +311,19 @@ class PdfPageRenderer private constructor(
         )
     }
 
+    /**
+     * Thread-safe close: signals cancellation first, waits for any in-flight native
+     * `openPage()`/`render()` to finish under `nativeLock`, then frees native resources cleanly.
+     */
     fun close() {
-        closed.set(true)
+        if (!closed.compareAndSet(false, true)) return
         cache.evictAll()
-        nativeLinksCache.clear()
         fallbackLinks = emptyMap()
-        runCatching { renderer.close() }
-        runCatching { pfd.close() }
+        synchronized(nativeLock) {
+            nativeLinksCache.clear()
+            runCatching { renderer.close() }
+            runCatching { pfd.close() }
+        }
     }
 
     companion object {
@@ -316,7 +341,6 @@ class PdfPageRenderer private constructor(
                     val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                     val lowRam = am == null || am.isLowRamDevice || am.memoryClass <= 128
 
-                    // Returns IMMEDIATELY — link parsing happens lazily in background, never blocking open()
                     PdfPageRenderer(appCtx, uri, filePath, pfd, renderer, lowRam)
                 }
             }

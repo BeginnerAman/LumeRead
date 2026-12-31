@@ -41,6 +41,7 @@ import com.lumeread.app.ui.GlassDialogs
 import com.lumeread.app.ui.TypeChipAdapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -62,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private var selectionMode = false
     private val selectedKeys = mutableSetOf<String>()
     private var scanJob: Job? = null
+    private var searchDebounceJob: Job? = null
     private var pendingImportCategory: String? = null
     private lateinit var backCallback: OnBackPressedCallback
 
@@ -238,7 +240,15 @@ class MainActivity : AppCompatActivity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 searchQuery = s?.toString().orEmpty()
                 binding.btnClearSearch.visibility = if (searchQuery.isEmpty()) View.GONE else View.VISIBLE
-                renderLibrary()
+                searchDebounceJob?.cancel()
+                if (searchQuery.isEmpty()) {
+                    renderLibrary()
+                } else {
+                    searchDebounceJob = lifecycleScope.launch {
+                        delay(120L)
+                        renderLibrary()
+                    }
+                }
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
@@ -692,6 +702,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun toast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onDestroy() {
+        searchDebounceJob?.cancel()
+        scanJob?.cancel()
+        super.onDestroy()
     }
 
     companion object {
